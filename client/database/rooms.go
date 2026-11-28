@@ -566,10 +566,12 @@ func (r *roomRow) toRoomSettingsV2(
 
 func (c *Client) prepareGetActiveSourcesStmt() error {
 	stmt, err := c.DB.Prepare(`
-		SELECT DISTINCT source_type
-		FROM playlist_items
-		WHERE room_id = $1
-		AND source_type = ANY($2::TEXT[])
+		SELECT DISTINCT a.source_type
+		FROM UNNEST($2::TEXT[]) a(source_type)
+		WHERE EXISTS (
+			SELECT 1 FROM playlist_items b
+			WHERE b.room_id = $1 AND b.source_type = a.source_type
+		)
 	`)
 	if err != nil {
 		return fmt.Errorf("error preparing GetActiveSourcesStatement: %w", err)

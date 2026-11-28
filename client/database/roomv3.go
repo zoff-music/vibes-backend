@@ -11,35 +11,49 @@ import (
 )
 
 func (c *Client) prepareGetItemsV3Stmt() error {
-	// Resolve contributor names after pagination, not once for every item in the room.
+	// Votes can only move an item ahead of unvoted items. The first N results
+	// therefore come from the voted items and the N oldest eligible items.
 	stmt, err := c.DB.Prepare(`
-		WITH items_q AS (
-			SELECT
-				a.id,
-				a.added_at,
-				COUNT(b.user_id)::INT AS vote_count,
-				MAX(b.created_at) AS last_vote_at
+		WITH provider_items_q AS NOT MATERIALIZED (
+			SELECT a.id, a.added_at
 			FROM playlist_items a
-			LEFT JOIN playlist_item_votes b
-				ON a.id = b.playlist_item_id AND a.room_id = b.room_id
 			WHERE a.room_id = $1
 				AND a.source_type = ANY($2::TEXT[])
-				AND NOT (a.source_type = 'youtube' AND a.duration <= 0)
 				AND ($5 = '' OR a.source_type = $5)
-				AND (NOT $6 OR a.id IS DISTINCT FROM (
-					SELECT current_playlist_item_id FROM playback_state WHERE room_id = $1
-				))
-			GROUP BY a.id
+		), eligible_q AS NOT MATERIALIZED (
+			SELECT a.id, a.added_at FROM provider_items_q a
+			WHERE NOT $6 OR a.id IS DISTINCT FROM (
+				SELECT current_playlist_item_id FROM playback_state WHERE room_id = $1
+			)
+		), votes_q AS (
+			SELECT a.playlist_item_id, COUNT(*)::INT AS vote_count, MAX(a.created_at) AS last_vote_at
+			FROM playlist_item_votes a
+			WHERE a.room_id = $1
+			GROUP BY a.playlist_item_id
+		), oldest_q AS (
+			SELECT a.id, a.added_at
+			FROM eligible_q a
+			ORDER BY a.added_at, a.id
+			LIMIT NULLIF($4::BIGINT, 0)
+		), candidates_q AS (
+			SELECT a.id, a.added_at, b.vote_count, b.last_vote_at
+			FROM eligible_q a
+			JOIN votes_q b ON b.playlist_item_id = a.id
+			UNION ALL
+			SELECT a.id, a.added_at, 0, NULL
+			FROM oldest_q a
+			WHERE a.id NOT IN (SELECT b.playlist_item_id FROM votes_q b)
 		), numbered_q AS (
-			SELECT
-				a.id,
-				a.vote_count,
-				ROW_NUMBER() OVER (
-					ORDER BY a.vote_count DESC, a.last_vote_at ASC, a.added_at ASC, a.id ASC
-				) AS row_number
-			FROM items_q a
+			SELECT a.id, a.vote_count, ROW_NUMBER() OVER (
+				ORDER BY a.vote_count DESC, a.last_vote_at ASC, a.added_at ASC, a.id ASC
+			) AS row_number
+			FROM candidates_q a
 		), totals_q AS (
-			SELECT COUNT(*)::INT AS total FROM items_q a
+			SELECT (SELECT COUNT(*) FROM provider_items_q) - CASE WHEN $6 AND EXISTS (
+				SELECT 1 FROM playback_state a
+				JOIN provider_items_q b ON b.id = a.current_playlist_item_id
+				WHERE a.room_id = $1
+			) THEN 1 ELSE 0 END AS total
 		)
 		SELECT
 			c.id,
@@ -177,19 +191,18 @@ func (c *Client) prepareGetRoomsV3Stmt() error {
 			SELECT a.id, a.name, a.room_type
 			FROM rooms a
 			JOIN room_settings b ON b.room_id = a.id
-			WHERE NOT a.flagged
-			AND (
-				(CARDINALITY($1::TEXT[]) > 0 AND a.id = ANY($1::TEXT[]))
-				OR (
-					CARDINALITY($1::TEXT[]) = 0
-					AND b.is_public
-					AND a.admin_password_hash IS NOT NULL
-					AND a.admin_password_hash != ''
-					AND EXISTS (
-						SELECT 1 FROM playlist_items c
-						WHERE c.room_id = a.id AND c.source_type = ANY($3::TEXT[])
-					)
-				)
+			WHERE NOT a.flagged AND a.id = ANY($1::TEXT[])
+			UNION ALL
+			SELECT a.id, a.name, a.room_type
+			FROM rooms a
+			JOIN room_settings b ON b.room_id = a.id
+			WHERE CARDINALITY($1::TEXT[]) = 0
+			AND NOT a.flagged AND b.is_public
+			AND a.admin_password_hash IS NOT NULL
+			AND a.admin_password_hash != ''
+			AND EXISTS (
+				SELECT 1 FROM playlist_items c
+				WHERE c.room_id = a.id AND c.source_type = ANY($3::TEXT[])
 			)
 		),
 		participants_q AS (
