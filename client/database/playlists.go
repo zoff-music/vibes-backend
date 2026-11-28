@@ -871,48 +871,39 @@ func (c *Client) DeferPlaylistItemMetadataRefresh(
 
 func (c *Client) prepareGetPlaylistItemPositionStmt() error {
 	stmt, err := c.DB.Prepare(`
-		WITH ordered_items_q AS (
-			SELECT
-				a.id,
-				COUNT(b.user_id) AS vote_count,
-				ROW_NUMBER() OVER (
-					ORDER BY
-						COUNT(b.user_id) DESC,
-						MAX(b.created_at) ASC,
-						a.added_at ASC
-				) - 1 AS position
-			FROM playlist_items a
-			LEFT JOIN playlist_item_votes b
-			ON b.room_id = a.room_id
-			AND b.playlist_item_id = a.id
+		WITH votes_q AS (
+			SELECT a.playlist_item_id, COUNT(*) AS vote_count, MAX(a.created_at) AS last_vote_at
+			FROM playlist_item_votes a
 			WHERE a.room_id = $1
-			AND a.source_type = ANY($3::TEXT[])
-			AND NOT (a.source_type = 'youtube' AND a.duration <= 0)
-			GROUP BY a.id
+			GROUP BY a.playlist_item_id
 		)
 		SELECT
-			b.id,
-			b.room_id,
-			b.source_type,
-			b.source_id,
-			b.provider_url,
-			b.playback_restriction,
-			b.title,
-			b.publisher,
-			b.thumbnail_url,
-			b.duration,
-			b.added_by,
-			COALESCE(
-				c.name,
-				b.added_by_nickname
-			) AS added_by_nickname,
-			b.added_at,
-			a.vote_count,
-			a.position
-		FROM ordered_items_q a
-		JOIN playlist_items b ON b.id = a.id
-		LEFT JOIN sessions c ON c.id = b.added_by
-		WHERE a.id = $2
+			a.id, a.room_id, a.source_type, a.source_id, a.provider_url, a.playback_restriction,
+			a.title, a.publisher, a.thumbnail_url, a.duration, a.added_by,
+			COALESCE(b.name, a.added_by_nickname) AS added_by_nickname, a.added_at,
+			COALESCE(c.vote_count, 0) AS vote_count,
+			CASE WHEN c.vote_count IS NULL THEN
+				(SELECT SUM(d.item_count) FROM room_playlist_item_counts d
+				 WHERE d.room_id = $1 AND d.source_type = ANY($3::TEXT[])) - 1 -
+				(SELECT COUNT(*) FROM playlist_items d
+				 WHERE d.room_id = $1 AND d.source_type = ANY($3::TEXT[])
+				 AND ((d.added_at, d.id) > (a.added_at, a.id) OR
+					(d.added_at IS NULL AND (a.added_at IS NOT NULL OR d.id > a.id)))
+				 AND NOT EXISTS (SELECT 1 FROM playlist_item_votes e
+					WHERE e.room_id = $1 AND e.playlist_item_id = d.id))
+			ELSE (
+				SELECT COUNT(*) FROM votes_q d
+				JOIN playlist_items e ON e.id = d.playlist_item_id
+				WHERE e.room_id = $1 AND e.source_type = ANY($3::TEXT[])
+				AND (-d.vote_count, d.last_vote_at IS NULL, COALESCE(d.last_vote_at, 'infinity'),
+					e.added_at IS NULL, COALESCE(e.added_at, 'infinity'), e.id)
+				  < (-c.vote_count, c.last_vote_at IS NULL, COALESCE(c.last_vote_at, 'infinity'),
+					a.added_at IS NULL, COALESCE(a.added_at, 'infinity'), a.id)
+			) END AS position
+		FROM playlist_items a
+		LEFT JOIN sessions b ON b.id = a.added_by
+		LEFT JOIN votes_q c ON c.playlist_item_id = a.id
+		WHERE a.room_id = $1 AND a.id = $2 AND a.source_type = ANY($3::TEXT[])
 	`)
 	if err != nil {
 		return fmt.Errorf("error preparing GetPlaylistItemPositionStatement: %w", err)

@@ -20,18 +20,20 @@ func (c *Client) prepareGetNextRoomNameReviewStmt() error {
 				a.started_at IS NULL
 				OR a.started_at < NOW() - INTERVAL '1 MINUTE'
 			)
-			AND EXISTS (
-				SELECT 1
-				FROM rooms b
-				WHERE b.checked_at IS NULL
-			)
 			FOR UPDATE OF a SKIP LOCKED
+		),
+		batch_q AS MATERIALIZED (
+			SELECT a.id, a.name, a.created_at
+			FROM rooms a
+			WHERE a.checked_at IS NULL AND EXISTS (SELECT 1 FROM candidate_q)
+			ORDER BY a.created_at, a.id
+			LIMIT 100
 		),
 		claimed_q AS (
 			UPDATE room_reviews a
 			SET started_at = NOW()
 			FROM candidate_q b
-			WHERE a.id = b.id
+			WHERE a.id = b.id AND EXISTS (SELECT 1 FROM batch_q)
 			RETURNING a.started_at
 		)
 		SELECT
@@ -39,10 +41,8 @@ func (c *Client) prepareGetNextRoomNameReviewStmt() error {
 			b.id,
 			b.name
 		FROM claimed_q a
-		CROSS JOIN rooms b
-		WHERE b.checked_at IS NULL
+		CROSS JOIN batch_q b
 		ORDER BY b.created_at, b.id
-		LIMIT 100
 	`)
 	if err != nil {
 		return fmt.Errorf("error preparing GetNextRoomNameReviewStatement: %w", err)

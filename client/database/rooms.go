@@ -17,27 +17,27 @@ import (
 // prepareProcessNextAbandonedHostStmt prepares the ProcessNextAbandonedHostStatement.
 func (c *Client) prepareProcessNextAbandonedHostStmt() error {
 	stmt, err := c.DB.Prepare(`
-		WITH abandoned_room_q AS (
+		WITH stale_host_q AS (
 			SELECT a.id
 			FROM rooms a
-			LEFT JOIN room_users b ON a.host_id = b.id AND a.id = b.room_id
-			WHERE a.mode = 'host'
-			AND (
-				(a.host_id IS NOT NULL AND a.host_id != '' AND (
-					b.last_seen_at IS NULL
-					OR b.last_seen_at < NOW() - INTERVAL '15 SECONDS'
-					OR NOT b.is_active_listener
-				))
-				OR ((a.host_id IS NULL OR a.host_id = '') AND EXISTS (
-					SELECT 1 FROM room_users c
-					WHERE c.room_id = a.id
-					AND c.last_seen_at >= NOW() - INTERVAL '15 SECONDS'
-					AND c.is_active_listener
-					AND NOT c.is_cast_receiver
-				))
-			)
-			LIMIT 1
-			FOR UPDATE OF a SKIP LOCKED
+			LEFT JOIN room_users b ON b.room_id = a.id AND b.id = a.host_id
+			WHERE a.mode = 'host' AND a.host_id <> ''
+			AND (b.last_seen_at IS NULL OR b.last_seen_at < NOW() - INTERVAL '15 SECONDS'
+				OR NOT b.is_active_listener)
+			LIMIT 1 FOR UPDATE OF a SKIP LOCKED
+		), missing_host_q AS (
+			SELECT a.id
+			FROM rooms a
+			JOIN room_users b ON b.room_id = a.id
+			WHERE a.mode = 'host' AND COALESCE(a.host_id, '') = ''
+			AND b.last_seen_at >= NOW() - INTERVAL '15 SECONDS'
+			AND b.is_active_listener AND NOT b.is_cast_receiver
+			AND NOT EXISTS (SELECT 1 FROM stale_host_q)
+			LIMIT 1 FOR UPDATE OF a SKIP LOCKED
+		), abandoned_room_q AS (
+			SELECT id FROM stale_host_q
+			UNION ALL
+			SELECT id FROM missing_host_q
 		),
 		elected_host_q AS (
 			SELECT a.room_id, a.id
@@ -566,10 +566,12 @@ func (r *roomRow) toRoomSettingsV2(
 
 func (c *Client) prepareGetActiveSourcesStmt() error {
 	stmt, err := c.DB.Prepare(`
-		SELECT DISTINCT source_type
-		FROM playlist_items
-		WHERE room_id = $1
-		AND source_type = ANY($2::TEXT[])
+		SELECT DISTINCT a.source_type
+		FROM UNNEST($2::TEXT[]) a(source_type)
+		WHERE EXISTS (
+			SELECT 1 FROM playlist_items b
+			WHERE b.room_id = $1 AND b.source_type = a.source_type
+		)
 	`)
 	if err != nil {
 		return fmt.Errorf("error preparing GetActiveSourcesStatement: %w", err)
@@ -1270,22 +1272,22 @@ func (c *Client) DeleteExpiredRoomNameReservations(
 
 func (c *Client) prepareSearchPublicRoomsV3Stmt() error {
 	stmt, err := c.DB.Prepare(`
-		WITH public_rooms_q AS (
-			SELECT a.id, a.name, a.room_type
+		WITH counts_q AS MATERIALIZED (
+			SELECT room_id, SUM(item_count) AS playlist_item_count
+			FROM room_playlist_item_counts
+			WHERE source_type = ANY($4::TEXT[])
+			GROUP BY room_id
+		), public_rooms_q AS (
+			SELECT a.id, a.name, a.room_type, c.playlist_item_count
 			FROM rooms a
 			JOIN room_settings b ON b.room_id = a.id
+			JOIN counts_q c ON c.room_id = a.id
 			WHERE b.is_public
 			AND NOT a.flagged
 			AND a.room_type = $7
 			AND a.admin_password_hash IS NOT NULL
 			AND a.admin_password_hash != ''
 			AND ($1 = '' OR a.name ILIKE '%' || $1 || '%')
-			AND EXISTS (
-				SELECT 1
-				FROM playlist_items c
-				WHERE c.room_id = a.id
-				AND c.source_type = ANY($4::TEXT[])
-			)
 		),
 		participants_q AS (
 			SELECT
@@ -1302,6 +1304,7 @@ func (c *Client) prepareSearchPublicRoomsV3Stmt() error {
 				a.id,
 				a.name,
 				a.room_type,
+				a.playlist_item_count,
 				CASE
 					WHEN b.listeners = 0 AND b.receivers > 0 THEN 1
 					ELSE COALESCE(b.listeners, 0)
@@ -1310,7 +1313,7 @@ func (c *Client) prepareSearchPublicRoomsV3Stmt() error {
 			LEFT JOIN participants_q b ON b.room_id = a.id
 		),
 		filtered_q AS (
-			SELECT a.id, a.name, a.room_type, a.listener_count
+			SELECT a.id, a.name, a.room_type, a.listener_count, a.playlist_item_count
 			FROM listeners_q a
 			WHERE NOT $3 OR a.listener_count > 0
 		),
@@ -1320,12 +1323,7 @@ func (c *Client) prepareSearchPublicRoomsV3Stmt() error {
 				a.name,
 				a.room_type,
 				a.listener_count,
-				(
-					SELECT COUNT(*)
-					FROM playlist_items b
-					WHERE b.room_id = a.id
-					AND b.source_type = ANY($4::TEXT[])
-				) AS playlist_item_count
+				a.playlist_item_count
 			FROM filtered_q a
 			ORDER BY a.listener_count DESC, playlist_item_count DESC, a.id DESC
 			OFFSET $5 LIMIT $6

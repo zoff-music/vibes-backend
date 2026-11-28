@@ -15,11 +15,9 @@ func (c *Client) prepareCreateListenerUsageStmt() error {
 		WITH deleted_q AS (
 			DELETE FROM listener_usage
 			WHERE created_at < NOW() - INTERVAL '32 DAYS'
-			RETURNING created_at
 		), deleted_rooms_q AS (
 			DELETE FROM room_listener_usage
 			WHERE created_at < NOW() - INTERVAL '32 DAYS'
-			RETURNING room_id
 		),
 		room_listener_counts_q AS (
 			SELECT
@@ -55,21 +53,15 @@ func (c *Client) prepareCreateListenerUsageStmt() error {
 			WHERE listener_count > 0
 			ON CONFLICT (created_at) DO NOTHING
 			RETURNING created_at
-		), recorded_rooms_q AS (
-			INSERT INTO room_listener_usage (room_id, created_at, listener_count)
-			SELECT a.room_id, b.created_at,
-				CASE
-					WHEN a.active_listeners = 0 AND a.active_cast_receivers > 0 THEN 1
-					ELSE a.active_listeners
-				END
-			FROM room_listener_counts_q a
-			CROSS JOIN recorded_q b
-			RETURNING room_id
 		)
-		SELECT COUNT(*) FROM recorded_q
-		UNION ALL SELECT COUNT(*) FROM recorded_rooms_q
-		UNION ALL SELECT COUNT(*) FROM deleted_q
-		UNION ALL SELECT COUNT(*) FROM deleted_rooms_q
+		INSERT INTO room_listener_usage (room_id, created_at, listener_count)
+		SELECT a.room_id, b.created_at,
+			CASE
+				WHEN a.active_listeners = 0 AND a.active_cast_receivers > 0 THEN 1
+				ELSE a.active_listeners
+			END
+		FROM room_listener_counts_q a
+		CROSS JOIN recorded_q b
 	`)
 	if err != nil {
 		return fmt.Errorf("error preparing CreateListenerUsageStatement: %w", err)

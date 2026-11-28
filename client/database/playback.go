@@ -274,8 +274,9 @@ func (c *Client) prepareProcessNextExpiredPlaybackV2Stmt() error {
 				LIMIT 1
 			) e ON TRUE
 			WHERE a.is_playing
+			AND COALESCE(a.review_at, '-infinity'::timestamptz) <= NOW()
 			AND (b.mode = 'server' OR b.mode = 'host')
-			AND ((EXTRACT(EPOCH FROM (NOW() - a.updated_at)) * 1000) + a.position_ms) >= e.duration * 1000 - 500
+			AND ((EXTRACT(EPOCH FROM (NOW() - a.updated_at)) * 1000) + a.position_ms) >= e.duration::BIGINT * 1000 - 500
 			ORDER BY (
 				SELECT COUNT(*)
 				FROM room_users f
@@ -322,25 +323,33 @@ func (c *Client) prepareProcessNextExpiredPlaybackV2Stmt() error {
 			RETURNING 1
 		),
 		next_playlist_item_q AS (
-			SELECT
-				a.id,
-				a.room_id,
-				CASE
-					WHEN a.id = b.current_playlist_item_id AND NOT b.remove_on_play THEN NOW()
-					ELSE a.added_at
-				END AS added_at,
-				COUNT(c.user_id) AS vote_count
-			FROM playlist_items a
-			JOIN locked_playback_q b ON b.room_id = a.room_id
-			LEFT JOIN playlist_item_votes c
-			ON a.id = c.playlist_item_id
-			AND a.room_id = c.room_id
-			AND a.id IS DISTINCT FROM b.current_playlist_item_id
-			WHERE NOT (b.remove_on_play AND a.id = b.current_playlist_item_id)
-			AND a.source_type = ANY($1::TEXT[])
-			GROUP BY a.id, b.current_playlist_item_id, b.remove_on_play
-			ORDER BY vote_count DESC, MAX(c.created_at) ASC, added_at ASC
-			LIMIT 1
+			SELECT b.id, a.room_id, b.added_at, b.vote_count
+			FROM locked_playback_q a
+			CROSS JOIN LATERAL (
+				-- Only three candidates can lead after clearing the current item's votes.
+				(SELECT c.id, c.added_at, COUNT(*) AS vote_count, MAX(d.created_at) AS last_vote_at
+				 FROM playlist_item_votes d
+				 JOIN playlist_items c ON c.id = d.playlist_item_id AND c.room_id = d.room_id
+				 WHERE d.room_id = a.room_id AND d.playlist_item_id <> a.current_playlist_item_id
+				 AND c.source_type = ANY($1::TEXT[])
+				 GROUP BY c.id
+				 ORDER BY vote_count DESC, last_vote_at, c.added_at, c.id
+				 LIMIT 1)
+				UNION ALL
+				(SELECT c.id, c.added_at, 0, NULL
+				 FROM playlist_items c
+				 WHERE c.room_id = a.room_id AND c.id <> a.current_playlist_item_id
+				 AND c.source_type = ANY($1::TEXT[])
+				 ORDER BY c.added_at, c.id
+				 LIMIT 1)
+				UNION ALL
+				SELECT c.id, NOW(), 0, NULL
+				FROM playlist_items c
+				WHERE NOT a.remove_on_play AND c.id = a.current_playlist_item_id
+				AND c.room_id = a.room_id AND c.source_type = ANY($1::TEXT[])
+				ORDER BY vote_count DESC, last_vote_at, added_at, id
+				LIMIT 1
+			) b
 		),
 		updated_playback_q AS (
 			UPDATE playback_state a
