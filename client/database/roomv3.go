@@ -188,22 +188,25 @@ func (r *itemV3Row) scanRows(rows *sql.Rows) error {
 func (c *Client) prepareGetRoomsV3Stmt() error {
 	stmt, err := c.DB.Prepare(`
 		WITH selected_rooms_q AS (
-			SELECT a.id, a.name, a.room_type
+			SELECT a.id, a.name, a.room_type, (
+				SELECT COALESCE(SUM(c.item_count), 0) FROM room_playlist_item_counts c
+				WHERE c.room_id = a.id AND c.source_type = ANY($3::TEXT[])
+			) AS playlist_item_count
 			FROM rooms a
 			JOIN room_settings b ON b.room_id = a.id
 			WHERE NOT a.flagged AND a.id = ANY($1::TEXT[])
 			UNION ALL
-			SELECT a.id, a.name, a.room_type
+			SELECT a.id, a.name, a.room_type, c.playlist_item_count
 			FROM rooms a
 			JOIN room_settings b ON b.room_id = a.id
+			JOIN (
+				SELECT room_id, SUM(item_count) AS playlist_item_count FROM room_playlist_item_counts
+				WHERE source_type = ANY($3::TEXT[]) GROUP BY room_id
+			) c ON c.room_id = a.id
 			WHERE CARDINALITY($1::TEXT[]) = 0
 			AND NOT a.flagged AND b.is_public
 			AND a.admin_password_hash IS NOT NULL
 			AND a.admin_password_hash != ''
-			AND EXISTS (
-				SELECT 1 FROM playlist_items c
-				WHERE c.room_id = a.id AND c.source_type = ANY($3::TEXT[])
-			)
 		),
 		participants_q AS (
 			SELECT
@@ -224,10 +227,7 @@ func (c *Client) prepareGetRoomsV3Stmt() error {
 					WHEN b.listeners = 0 AND b.receivers > 0 THEN 1
 					ELSE COALESCE(b.listeners, 0)
 				END AS listener_count,
-				(
-					SELECT COUNT(*) FROM playlist_items c
-					WHERE c.room_id = a.id AND c.source_type = ANY($3::TEXT[])
-				) AS playlist_item_count,
+				a.playlist_item_count,
 				ARRAY_POSITION($1::TEXT[], a.id) AS request_position
 			FROM selected_rooms_q a
 			LEFT JOIN participants_q b ON b.room_id = a.id

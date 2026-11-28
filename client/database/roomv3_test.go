@@ -41,12 +41,19 @@ func TestGetItemsV3RankedPages(t *testing.T) {
 			('room', 'a', 'u1', '2026-01-01'), ('room', 'd', 'u1', '2026-01-02'),
 			('room', 'd', 'u2', '2026-01-03'), ('other', 'b', 'u1', '2026-01-01');
 		INSERT INTO playback_state VALUES ('room', 'd');
+		CREATE TEMP TABLE room_playlist_item_counts AS
+		SELECT room_id, source_type, COUNT(*) AS item_count FROM playlist_items GROUP BY room_id, source_type;
 	`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	c := Client{DB: db, enabledProviders: []string{"youtube", "soundcloud"}}
 	err = c.prepareGetItemsV3Stmt()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = c.prepareGetPlaylistItemPositionStmt()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,6 +80,16 @@ func TestGetItemsV3RankedPages(t *testing.T) {
 			var ids []string
 			for _, item := range result.Data {
 				ids = append(ids, item.ID)
+				if tt.search.SourceType == "" && !tt.search.ExcludeCurrent {
+					position, err := c.GetPlaylistItemPosition(ctx, "room", item.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					want := result.From + len(ids) - 2
+					if position.Position != want || position.PlaylistItem.VoteCount != item.VoteCount {
+						t.Fatalf("got position %d and %d votes for %s, want %d and %d", position.Position, position.PlaylistItem.VoteCount, item.ID, want, item.VoteCount)
+					}
+				}
 			}
 			if !slices.Equal(ids, tt.ids) || result.Total != tt.total {
 				t.Fatalf("got items %v and total %d, want %v and %d", ids, result.Total, tt.ids, tt.total)

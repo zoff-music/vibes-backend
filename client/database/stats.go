@@ -16,8 +16,8 @@ func (c *Client) prepareGetStatsV2Stmt() error {
 			SELECT id, admin_password_hash FROM rooms
 			WHERE $1::TEXT = '' OR room_type::TEXT = $1
 		), playlist_counts_q AS (
-			SELECT room_id, COUNT(*) AS item_count
-			FROM playlist_items
+			SELECT room_id, SUM(item_count) AS item_count
+			FROM room_playlist_item_counts
 			WHERE room_id IN (SELECT id FROM selected_rooms_q)
 			GROUP BY room_id
 		), room_listener_counts_q AS (
