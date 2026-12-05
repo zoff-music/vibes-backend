@@ -31,9 +31,10 @@ type RoomMember struct {
 }
 
 type RoomPresence struct {
-	Members             []RoomMember `json:"members"`
-	ActiveListeners     int          `json:"-"`
-	ActiveCastReceivers int          `json:"castReceivers"`
+	Restrictions        []Restriction `json:"restrictions,omitempty"`
+	Members             []RoomMember  `json:"members"`
+	ActiveListeners     int           `json:"-"`
+	ActiveCastReceivers int           `json:"castReceivers"`
 }
 
 // InactiveParticipantCleaner cleans inactive room participants.

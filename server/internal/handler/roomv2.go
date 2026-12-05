@@ -977,6 +977,15 @@ func SkipPlaylistItem(
 
 		result, err := db.SkipPlaylistItem(ctx, roomID, userID)
 		if err != nil {
+			if internalerror.IsRoomRestricted(err) {
+				handleError(
+					w,
+					fmt.Errorf("error participating in room: %w", err),
+					http.StatusForbidden,
+					false,
+				)
+				return
+			}
 			var errHostMode internalerror.ErrHostModeSkipOnly
 			if errors.As(err, &errHostMode) {
 				handleError(

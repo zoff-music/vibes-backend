@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
@@ -13,9 +14,11 @@ import (
 func (c *Client) prepareCreateMessageUsageStmt() error {
 	stmt, err := c.DB.Prepare(`
 		INSERT INTO chat_usage (room_id, created_at, message_count)
-		VALUES ($1, DATE_TRUNC('HOUR', $2::TIMESTAMPTZ, 'UTC'), 1)
+		SELECT $1, DATE_TRUNC('HOUR', statement_timestamp(), 'UTC'), 1
+		WHERE room_can_participate($1, $2)
 		ON CONFLICT (room_id, created_at)
 		DO UPDATE SET message_count = chat_usage.message_count + 1
+		RETURNING FLOOR(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::BIGINT
 	`)
 	if err != nil {
 		return fmt.Errorf("error preparing CreateMessageUsageStatement: %w", err)
@@ -26,19 +29,23 @@ func (c *Client) prepareCreateMessageUsageStmt() error {
 	return nil
 }
 
-func (c *Client) CreateMessageUsage(ctx context.Context, roomID string, sentAt time.Time) error {
+func (c *Client) CreateMessageUsage(ctx context.Context, roomID, userID string) (int64, error) {
 	span, ctx := tracing.StartSpanFromContext(ctx, "CreateMessageUsage")
 	defer span.End()
 
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	_, err := c.CreateMessageUsageStatement.ExecContext(cctx, roomID, sentAt)
+	var acceptedAt int64
+	err := c.CreateMessageUsageStatement.QueryRowContext(cctx, roomID, userID).Scan(&acceptedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
 	if err != nil {
-		return fmt.Errorf("error recording message usage in CreateMessageUsage: %w", err)
+		return 0, fmt.Errorf("error recording message usage in CreateMessageUsage: %w", err)
 	}
 
-	return nil
+	return acceptedAt, nil
 }
 
 func (c *Client) prepareListAdminMessageUsageStmt() error {

@@ -1411,7 +1411,7 @@ func (c *Client) prepareAddPlaylistItemStmt() error {
 			INSERT INTO playlist_item_votes (room_id, playlist_item_id, user_id)
 			SELECT a.room_id, a.id, $8
 			FROM resolved_playlist_item_q a
-			WHERE $11
+			WHERE $11 AND room_can_participate(a.room_id, $8)
 			ON CONFLICT (room_id, playlist_item_id, user_id) DO NOTHING
 			RETURNING 1
 		)
@@ -1689,6 +1689,7 @@ func (c *Client) prepareVotePlaylistItemStmt() error {
 			INSERT INTO playlist_item_votes (room_id, playlist_item_id, user_id)
 			SELECT a.room_id, a.id, $3
 			FROM playlist_item_q a
+			WHERE require_room_participation(a.room_id, $3)
 			ON CONFLICT(room_id, playlist_item_id, user_id) DO NOTHING
 			RETURNING 1
 		)
@@ -1751,35 +1752,6 @@ func (r *votePlaylistItemRow) scan(row *sql.Row) error {
 	err := row.Scan(&r.Outcome)
 	if err != nil {
 		return fmt.Errorf("error scanning playlistItem vote row: %w", err)
-	}
-
-	return nil
-}
-
-func (c *Client) prepareClearVotesPlaylistItemStmt() error {
-	stmt, err := c.DB.Prepare(`
-		DELETE FROM playlist_item_votes WHERE room_id = $1 AND playlist_item_id = $2
-	`)
-	if err != nil {
-		return fmt.Errorf("error preparing ClearVotesPlaylistItemStatement: %w", err)
-	}
-
-	c.ClearVotesPlaylistItemStatement = stmt
-
-	return nil
-}
-
-// clearVotesPlaylistItem clears all votes for a playlistItem.
-func (c *Client) clearVotesPlaylistItem(ctx context.Context, roomID, playlistItemID string) error {
-	span, ctx := tracing.StartSpanFromContext(ctx, "clearVotesPlaylistItem")
-	defer span.End()
-
-	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
-	_, err := c.ClearVotesPlaylistItemStatement.ExecContext(cctx, roomID, playlistItemID)
-	if err != nil {
-		return fmt.Errorf("error clearing votes for playlistItem: %w", err)
 	}
 
 	return nil

@@ -40,7 +40,7 @@ type MessageAuthorFetcher interface {
 }
 
 type MessageUsageCreator interface {
-	CreateMessageUsage(ctx context.Context, roomID string, sentAt time.Time) error
+	CreateMessageUsage(ctx context.Context, roomID, userID string) (int64, error)
 }
 
 type MessageAuthorFetcherUsageCreator interface {
