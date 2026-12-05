@@ -708,6 +708,15 @@ func VoteItemV3(
 
 		err := db.VotePlaylistItem(ctx, roomID, playlistItemID, userID)
 		if err != nil {
+			if internalerror.IsRoomRestricted(err) {
+				handleError(
+					w,
+					fmt.Errorf("error participating in room: %w", err),
+					http.StatusForbidden,
+					false,
+				)
+				return
+			}
 			var alreadyVotedError internalerror.ErrAlreadyVoted
 			if errors.As(err, &alreadyVotedError) {
 				handleError(

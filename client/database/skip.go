@@ -148,7 +148,7 @@ func (c *Client) prepareAddSkipVoteStmt() error {
 		SELECT a.room_id, a.id, $3
 		FROM playlist_items a
 		WHERE a.room_id = $1
-		AND a.id = $2
+		AND a.id = $2 AND require_room_participation(a.room_id, $3)
 		FOR KEY SHARE OF a
 		ON CONFLICT(room_id, playlist_item_id, user_id) DO NOTHING
 	`)
@@ -172,36 +172,6 @@ func (c *Client) AddSkipVote(ctx context.Context, roomID, playlistItemID, userID
 	_, err := c.AddSkipVoteStatement.ExecContext(cctx, roomID, playlistItemID, userID)
 	if err != nil {
 		return fmt.Errorf("error adding skip vote: %w", err)
-	}
-
-	return nil
-}
-
-// prepareClearSkipVotesStmt prepares the ClearSkipVotesStatement.
-func (c *Client) prepareClearSkipVotesStmt() error {
-	stmt, err := c.DB.Prepare(`
-		DELETE FROM skip_votes WHERE room_id = $1 AND playlist_item_id = $2
-	`)
-	if err != nil {
-		return fmt.Errorf("error preparing ClearSkipVotesStatement: %w", err)
-	}
-
-	c.ClearSkipVotesStatement = stmt
-
-	return nil
-}
-
-// clearSkipVotes clears all skip votes for a playlist item.
-func (c *Client) clearSkipVotes(ctx context.Context, roomID, playlistItemID string) error {
-	span, ctx := tracing.StartSpanFromContext(ctx, "clearSkipVotes")
-	defer span.End()
-
-	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
-	_, err := c.ClearSkipVotesStatement.ExecContext(cctx, roomID, playlistItemID)
-	if err != nil {
-		return fmt.Errorf("error clearing skip votes: %w", err)
 	}
 
 	return nil
@@ -233,7 +203,7 @@ func (c *Client) SkipPlaylistItem(ctx context.Context, roomID, userID string) (*
 	}
 
 	if !room.RequiresSkipVote(userID) {
-		advance, err := c.skipPlaylistItem(ctx, roomID, "")
+		advance, err := c.skipPlaylistItem(ctx, roomID, "", userID)
 		if err != nil {
 			return nil, fmt.Errorf("error skipping track in SkipPlaylistItem: %w", err)
 		}
@@ -311,17 +281,7 @@ func (c *Client) SkipPlaylistItem(ctx context.Context, roomID, userID string) (*
 		}, nil
 	}
 
-	err = c.clearSkipVotes(ctx, roomID, playlistItemID)
-	if err != nil {
-		return nil, fmt.Errorf("error clearing skip votes: %w", err)
-	}
-
-	err = c.clearVotesPlaylistItem(ctx, roomID, playlistItemID)
-	if err != nil {
-		return nil, fmt.Errorf("error clearing votes for playlist item: %w", err)
-	}
-
-	advance, err := c.skipPlaylistItem(ctx, roomID, "")
+	advance, err := c.skipPlaylistItem(ctx, roomID, "", userID)
 	if err != nil {
 		return nil, fmt.Errorf("error skipping track after vote: %w", err)
 	}

@@ -32,6 +32,7 @@ func (c *Client) prepareProcessNextAbandonedHostStmt() error {
 			WHERE a.mode = 'host' AND COALESCE(a.host_id, '') = ''
 			AND b.last_seen_at >= NOW() - INTERVAL '15 SECONDS'
 			AND b.is_active_listener AND NOT b.is_cast_receiver
+			AND room_can_participate(a.id, b.id)
 			AND NOT EXISTS (SELECT 1 FROM stale_host_q)
 			LIMIT 1 FOR UPDATE OF a SKIP LOCKED
 		), abandoned_room_q AS (
@@ -45,7 +46,7 @@ func (c *Client) prepareProcessNextAbandonedHostStmt() error {
 			JOIN abandoned_room_q b ON b.id = a.room_id
 			WHERE a.last_seen_at >= NOW() - INTERVAL '15 SECONDS'
 			AND a.is_active_listener
-			AND NOT a.is_cast_receiver
+			AND NOT a.is_cast_receiver AND room_can_participate(a.room_id, a.id)
 			ORDER BY a.joined_at ASC
 			LIMIT 1
 		),
@@ -837,7 +838,7 @@ func (c *Client) prepareUpdateRoomV2Stmt() error {
 			UPDATE rooms
 			SET name = $1,
 			mode = $9,
-			host_id = $10
+			host_id = CASE WHEN room_can_participate(rooms.id, $10) THEN $10 ELSE '' END
 			WHERE id = $2
 			RETURNING id, room_type, flagged
 		)

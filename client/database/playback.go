@@ -497,6 +497,7 @@ func (c *Client) prepareSkipPlaylistItemStmt() error {
 			FROM playback_state a
 			JOIN room_settings b ON b.room_id = a.room_id
 			WHERE a.room_id = $1
+			AND require_room_participation(a.room_id, $4)
 			AND (
 				$3 = ''
 				OR EXISTS (
@@ -626,7 +627,7 @@ func (c *Client) prepareSkipPlaylistItemStmt() error {
 }
 
 // skipPlaylistItem skips the current track to the next one in the queue (internal).
-func (c *Client) skipPlaylistItem(ctx context.Context, roomID, restrictedPlaylistItemID string) (*vibe.PlaybackAdvanceV2, error) {
+func (c *Client) skipPlaylistItem(ctx context.Context, roomID, restrictedPlaylistItemID, userID string) (*vibe.PlaybackAdvanceV2, error) {
 	span, ctx := tracing.StartSpanFromContext(ctx, "skipPlaylistItem")
 	defer span.End()
 
@@ -638,6 +639,7 @@ func (c *Client) skipPlaylistItem(ctx context.Context, roomID, restrictedPlaylis
 		roomID,
 		c.enabledProviders,
 		restrictedPlaylistItemID,
+		userID,
 	)
 
 	var row playbackAdvanceRow
@@ -676,7 +678,7 @@ func (c *Client) SkipRestrictedPlaylistItem(
 	span, ctx := tracing.StartSpanFromContext(ctx, "SkipRestrictedPlaylistItem")
 	defer span.End()
 
-	advance, err := c.skipPlaylistItem(ctx, roomID, playlistItemID)
+	advance, err := c.skipPlaylistItem(ctx, roomID, playlistItemID, "")
 	if err != nil {
 		return nil, fmt.Errorf("error skipping restricted playlistItem: %w", err)
 	}

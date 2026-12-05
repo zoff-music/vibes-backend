@@ -129,6 +129,10 @@ func (c *Client) GetRoomPresence(ctx context.Context, roomID string, activeWithi
 	if err != nil {
 		return nil, fmt.Errorf("error iterating room presence: %w", err)
 	}
+	presence.Restrictions, err = c.ListRoomRestrictions(ctx, roomID)
+	if err != nil {
+		return nil, fmt.Errorf("error listing restrictions for presence: %w", err)
+	}
 	return &presence, nil
 }
 
@@ -387,7 +391,7 @@ func (c *Client) prepareSetRoomHostStmt() error {
 	stmt, err := c.DB.Prepare(`
 		UPDATE rooms
 		SET host_id = $1
-		WHERE id = $2
+		WHERE id = $2 AND room_can_participate($2, $1)
 	`)
 	if err != nil {
 		return fmt.Errorf("error preparing SetRoomHostStatement: %w", err)

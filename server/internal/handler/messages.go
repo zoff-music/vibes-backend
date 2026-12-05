@@ -106,6 +106,25 @@ func CreateMessages(db vibe.MessageAuthorFetcherUsageCreator, events vibe.RoomEv
 
 		_, isModerator := helper.GetAdminUserFromContext(ctx)
 
+		acceptedAt, err := db.CreateMessageUsage(ctx, roomID, session.UserID)
+		if err != nil {
+			handleError(
+				w,
+				fmt.Errorf("error admitting chat message: %w", err),
+				http.StatusInternalServerError,
+				true,
+			)
+			return
+		}
+		if acceptedAt == 0 {
+			handleError(
+				w,
+				fmt.Errorf("error participating: restricted by a room admin"),
+				http.StatusForbidden,
+				false,
+			)
+			return
+		}
 		message := vibe.RoomMessage{
 			IsModerator: isModerator,
 			ID:          uuid.NewString(),
@@ -115,7 +134,7 @@ func CreateMessages(db vibe.MessageAuthorFetcherUsageCreator, events vibe.RoomEv
 			IsHost:      room.Mode == vibe.RoomModeHost && room.HostID == session.UserID,
 			Kind:        vibe.MessageKindChat,
 			Text:        strings.TrimSpace(request.Text),
-			CreatedAt:   time.Now().UnixMilli(),
+			CreatedAt:   acceptedAt,
 		}
 
 		payload, err := json.Marshal(message)
@@ -143,11 +162,6 @@ func CreateMessages(db vibe.MessageAuthorFetcherUsageCreator, events vibe.RoomEv
 			return
 		}
 
-		err = db.CreateMessageUsage(ctx, roomID, time.UnixMilli(message.CreatedAt))
-		if err != nil {
-			log.Printf("error recording sent chat message usage: %v", err)
-		}
-
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write(payload)
@@ -166,7 +180,7 @@ func CreateMessages(db vibe.MessageAuthorFetcherUsageCreator, events vibe.RoomEv
 // @Success 200 {string} string "SSE frames with event-specific JSON data; see the stream description"
 // @Failure 401,404,500 {object} vibe.ErrorResponse
 // @Router /api/v1/rooms/{id}/messages [get]
-func Messages(db vibe.RoomV2Fetcher, events vibe.ReplaySubscriber) http.HandlerFunc {
+func Messages(db vibe.MessageRoomFetcher, events vibe.ReplaySubscriber) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		session, ok := helper.GetSessionFromContext(ctx)
@@ -300,6 +314,22 @@ func Messages(db vibe.RoomV2Fetcher, events vibe.ReplaySubscriber) http.HandlerF
 					return
 				}
 
+				var message vibe.RoomMessage
+				err = json.Unmarshal(event.Payload, &message)
+				if err != nil {
+					return
+				}
+				if message.Kind == vibe.MessageKindChat {
+					restriction, err := db.GetRestriction(ctx, roomID, message.UserID)
+					if err != nil {
+						return
+					}
+					restriction.Redact(&message)
+					event.Payload, err = json.Marshal(message)
+					if err != nil {
+						return
+					}
+				}
 				eventType := vibe.MessageEvent
 				if event.Type == vibe.SettingsActivityEvent {
 					eventType = vibe.SettingsActivityEvent

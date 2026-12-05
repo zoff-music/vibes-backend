@@ -69,6 +69,7 @@ func (s *Server) setupRoutes() {
 	apiV2.HandleFunc("/rooms/{id}/playlists", handler.AddPlaylistV2(s.DB, s.Redis)).Methods(http.MethodPost, http.MethodOptions).Name("AddPlaylistV2")
 
 	// SSE route
+	apiV1.HandleFunc("/rooms/{id}/restrictions", handler.ModerateRoom(s.DB, s.Redis)).Methods(http.MethodPost, http.MethodOptions).Name("ModerateRoom")
 	apiV1.HandleFunc("/rooms/{id}/messages", handler.CreateMessages(s.DB, s.Redis)).Methods(http.MethodPost, http.MethodOptions).Name("CreateMessages")
 	apiV1.HandleFunc("/rooms/{id}/messages", handler.Messages(s.DB, s.Redis)).Methods(http.MethodGet, http.MethodOptions).Name("Messages")
 
@@ -122,6 +123,7 @@ func (s *Server) setupRoutes() {
 		apiV1.HandleFunc("/admin/users/{id}", handler.AdminUpdateUser(s.DB, s.Config.AdminPasswordPepper)).Methods(http.MethodPatch, http.MethodOptions).Name("AdminUpdateUser")
 		apiV1.HandleFunc("/admin/users/{id}", handler.AdminDeleteUser(s.DB)).Methods(http.MethodDelete, http.MethodOptions).Name("AdminDeleteUser")
 		apiV2.HandleFunc("/admin/rooms", handler.AdminRoomsV2(s.DB)).Methods(http.MethodGet, http.MethodOptions).Name("AdminRoomsV2")
+		apiV1.HandleFunc("/admin/restrictions", handler.AdminModeration(s.DB)).Methods(http.MethodGet, http.MethodOptions).Name("AdminModeration")
 		apiV1.HandleFunc("/admin/messages/usage", handler.AdminMessageUsage(s.DB)).Methods(http.MethodGet, http.MethodOptions).Name("AdminMessageUsage")
 		apiV1.HandleFunc("/admin/searches/usage", handler.AdminSearchUsage(s.DB, s.Redis)).Methods(http.MethodGet, http.MethodOptions).Name("AdminSearchUsage")
 		apiV1.HandleFunc("/admin/listeners/usage", handler.AdminListenerUsage(s.DB, s.Redis)).Methods(http.MethodGet, http.MethodOptions).Name("AdminListenerUsage")
@@ -262,6 +264,8 @@ func (s *Server) addRateLimitMiddleware(routers ...*mux.Router) {
 			"AdminUpdateUser":    {Rate: 10 * time.Minute, Limit: 10},
 			"AdminDeleteUser":    {Rate: 10 * time.Minute, Limit: 10},
 			"AdminRoomsV2":       {Bucket: "AdminRooms", Rate: time.Minute, Limit: 120},
+			"ModerateRoom":       {Rate: time.Minute, Limit: 60},
+			"AdminModeration":    {Rate: time.Minute, Limit: 120},
 			"AdminMessageUsage":  {Rate: time.Minute, Limit: 120},
 			"AdminSearchUsage":   {Rate: time.Minute, Limit: 120},
 			"AdminListenerUsage": {Rate: time.Minute, Limit: 120},
@@ -415,6 +419,7 @@ func (s *Server) addAdminMiddleware(routers ...*mux.Router) {
 			"AdminUpdateUser":    true,
 			"AdminDeleteUser":    true,
 			"AdminRoomsV2":       true,
+			"AdminModeration":    true,
 			"AdminMessageUsage":  true,
 			"AdminSearchUsage":   true,
 			"AdminListenerUsage": true,

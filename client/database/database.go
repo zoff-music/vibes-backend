@@ -58,7 +58,6 @@ type Client struct {
 	AddPlaylistItemStatement                       *sql.Stmt
 	RemovePlaylistItemStatement                    *sql.Stmt
 	VotePlaylistItemStatement                      *sql.Stmt
-	ClearVotesPlaylistItemStatement                *sql.Stmt
 	UpdatePlaylistItemAddedAtStatement             *sql.Stmt
 	ClaimPlaylistItemMetadataRefreshStatement      *sql.Stmt
 	SchedulePlaylistItemMetadataRefreshStatement   *sql.Stmt
@@ -95,10 +94,9 @@ type Client struct {
 	UpdateSessionProfileStatement      *sql.Stmt
 
 	// Skip vote statements
-	GetSkipVotesStatement   *sql.Stmt
-	HasUserVotedStatement   *sql.Stmt
-	AddSkipVoteStatement    *sql.Stmt
-	ClearSkipVotesStatement *sql.Stmt
+	GetSkipVotesStatement *sql.Stmt
+	HasUserVotedStatement *sql.Stmt
+	AddSkipVoteStatement  *sql.Stmt
 
 	// Auth token statements
 	UpsertAuthTokenStatement         *sql.Stmt
@@ -157,6 +155,10 @@ type Client struct {
 	ListAdminRoomSearchUsageStatement *sql.Stmt
 
 	// Message usage statements
+	ModerateRoomStatement          *sql.Stmt
+	GetRestrictionStatement        *sql.Stmt
+	ListRoomRestrictionsStatement  *sql.Stmt
+	ListModerationStatement        *sql.Stmt
 	CreateMessageUsageStatement    *sql.Stmt
 	ListAdminMessageUsageStatement *sql.Stmt
 
@@ -248,6 +250,10 @@ func (c *Client) Init(ctx context.Context, cfg *config.Config) error {
 		c.prepareListAdminSearchUsageStmt,
 		c.prepareListAdminRoomSearchUsageStmt,
 		// Message usage statements
+		c.prepareModerateRoomStmt,
+		c.prepareGetRestrictionStmt,
+		c.prepareListRoomRestrictionsStmt,
+		c.prepareListModerationStmt,
 		c.prepareCreateMessageUsageStmt,
 		c.prepareListAdminMessageUsageStmt,
 		// Listener usage statements
@@ -272,7 +278,6 @@ func (c *Client) Init(ctx context.Context, cfg *config.Config) error {
 		c.prepareAddPlaylistItemStmt,
 		c.prepareRemovePlaylistItemStmt,
 		c.prepareVotePlaylistItemStmt,
-		c.prepareClearVotesPlaylistItemStmt,
 		c.prepareUpdatePlaylistItemAddedAtStmt,
 		c.prepareClaimPlaylistItemMetadataRefreshStmt,
 		c.prepareSchedulePlaylistItemMetadataRefreshStmt,
@@ -307,7 +312,6 @@ func (c *Client) Init(ctx context.Context, cfg *config.Config) error {
 		c.prepareGetSkipVotesStmt,
 		c.prepareHasUserVotedStmt,
 		c.prepareAddSkipVoteStmt,
-		c.prepareClearSkipVotesStmt,
 		// Auth token statements
 		c.prepareUpsertAuthTokenStmt,
 		c.prepareGetAuthProvidersStmt,
@@ -389,7 +393,6 @@ func (c *Client) Close() error {
 		c.AddPlaylistItemStatement,
 		c.RemovePlaylistItemStatement,
 		c.VotePlaylistItemStatement,
-		c.ClearVotesPlaylistItemStatement,
 		c.UpdatePlaylistItemAddedAtStatement,
 		c.UpdatePlaylistItemPlaybackRestrictionStatement,
 		c.ClaimPlaylistItemMetadataRefreshStatement,
@@ -419,7 +422,6 @@ func (c *Client) Close() error {
 		c.GetSkipVotesStatement,
 		c.HasUserVotedStatement,
 		c.AddSkipVoteStatement,
-		c.ClearSkipVotesStatement,
 		c.UpsertAuthTokenStatement,
 		c.GetAuthProvidersStatement,
 		c.DeleteExpiredAuthTokensStatement,
@@ -460,6 +462,10 @@ func (c *Client) Close() error {
 		c.CreateSearchUsagesStatement,
 		c.ListAdminSearchUsageStatement,
 		c.ListAdminRoomSearchUsageStatement,
+		c.ModerateRoomStatement,
+		c.GetRestrictionStatement,
+		c.ListRoomRestrictionsStatement,
+		c.ListModerationStatement,
 		c.CreateMessageUsageStatement,
 		c.ListAdminMessageUsageStatement,
 		c.CreateListenerUsageStatement,
