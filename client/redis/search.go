@@ -306,39 +306,11 @@ func (c *Client) GetCachedProviderItem(
 	span, ctx := tracing.StartSpanFromContext(ctx, "GetCachedProviderItem")
 	defer span.End()
 
-	if c.Redis == nil || source == "" || sourceID == "" {
-		return &vibe.ProviderItem{}, nil
-	}
-
-	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
-	connection, err := c.Redis.GetContext(cctx)
+	items, err := c.GetCachedProviderItems(ctx, []vibe.CachedProviderItemKey{{Provider: source, ID: sourceID}})
 	if err != nil {
-		return nil, fmt.Errorf("error getting redis connection in GetCachedProviderItem: %w", err)
+		return nil, fmt.Errorf("error getting cached provider item: %w", err)
 	}
-	defer connection.Close()
-
-	body, err := redis.Bytes(redis.DoContext(
-		connection,
-		cctx,
-		"GET",
-		c.providerItemCacheKey(source, sourceID),
-	))
-	if errors.Is(err, redis.ErrNil) {
-		return &vibe.ProviderItem{}, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("error getting cached provider item in GetCachedProviderItem: %w", err)
-	}
-
-	var item vibe.ProviderItem
-	err = json.Unmarshal(body, &item)
-	if err != nil {
-		return nil, fmt.Errorf("error unmarshaling cached provider item in GetCachedProviderItem: %w", err)
-	}
-
-	return &item, nil
+	return &items[0], nil
 }
 
 func (c *Client) GetCachedProviderItems(
@@ -362,9 +334,9 @@ func (c *Client) GetCachedProviderItems(
 	}
 	defer connection.Close()
 
-	cacheKeys := make(redis.Args, 0, len(keys))
+	cacheKeys := make(redis.Args, 0, 2*len(keys))
 	for _, key := range keys {
-		cacheKeys = append(cacheKeys, c.providerItemCacheKey(key.Provider, key.ID))
+		cacheKeys = append(cacheKeys, c.providerItemCacheKey(key.Provider, key.ID), c.getKeyWithPrefix("metadata:"+key.Provider+":"+key.ID))
 	}
 
 	values, err := redis.Values(redis.DoContext(connection, cctx, "MGET", cacheKeys...))
@@ -372,7 +344,27 @@ func (c *Client) GetCachedProviderItems(
 		return nil, fmt.Errorf("error getting cached provider items in GetCachedProviderItems: %w", err)
 	}
 
-	for index, value := range values {
+	for index, key := range keys {
+		if key.Provider == "" || key.ID == "" {
+			continue
+		}
+		// Background verification takes precedence over older search/import caches.
+		metadataValue := values[2*index+1]
+		if metadataValue != nil {
+			metadataBody, err := redis.Bytes(metadataValue, nil)
+			if err != nil {
+				return nil, fmt.Errorf("error reading verified provider metadata: %w", err)
+			}
+			var metadata vibe.ProviderMetadata
+			err = json.Unmarshal(metadataBody, &metadata)
+			if err != nil {
+				return nil, fmt.Errorf("error decoding verified provider metadata: %w", err)
+			}
+			if metadata.Unavailable || metadata.Item.PlaybackRestriction == vibe.PlaybackRestrictionEmbedding {
+				continue
+			}
+		}
+		value := values[2*index]
 		if value == nil {
 			continue
 		}

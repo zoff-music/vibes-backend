@@ -323,7 +323,7 @@ func ReportPlaybackFailureV2(
 		}
 
 		session, ok := helper.GetSessionFromContext(ctx)
-		if !ok || session.UserID == "" || session.AuthType != "cast" {
+		if !ok || session.UserID == "" {
 			handleError(
 				w,
 				fmt.Errorf("error unauthorized"),
@@ -350,6 +350,35 @@ func ReportPlaybackFailureV2(
 				http.StatusConflict,
 				false,
 			)
+			return
+		}
+
+		// Reports request provider verification; they never establish unavailability.
+		err = db.SchedulePlaylistItemMetadataRefresh(ctx, roomID, request.PlaylistItemID)
+		if err != nil {
+			handleError(
+				w,
+				fmt.Errorf("error scheduling metadata after playback failure: %w", err),
+				http.StatusInternalServerError,
+				true,
+			)
+			return
+		}
+		if session.AuthType != "cast" {
+			state.ServerTimeMs = int(time.Now().UnixMilli())
+			body, err := json.Marshal(state)
+			if err != nil {
+				handleError(
+					w,
+					fmt.Errorf("error marshaling reported playback state: %w", err),
+					http.StatusInternalServerError,
+					true,
+				)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(body)
 			return
 		}
 

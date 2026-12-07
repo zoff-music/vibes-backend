@@ -42,6 +42,7 @@ type PlaybackFailureRequestV2 struct {
 }
 
 type PlaybackFailureV2Storage interface {
+	SchedulePlaylistItemMetadataRefresh(ctx context.Context, roomID, playlistItemID string) error
 	PlaybackV2Fetcher
 	PlaylistItemPositionFetcher
 	PlaylistItemPlaybackRestrictionUpdater
