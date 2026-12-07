@@ -226,7 +226,7 @@ func (c *Client) getGeneratedPlaylistItems(
 		}
 
 		for _, item := range response.Items {
-			if item.isLiveVideo() || item.Status.MadeForKids {
+			if item.isLiveVideo() || item.Status.MadeForKids || item.isGloballyBlocked() {
 				continue
 			}
 			playbackRestriction := item.playbackRestriction()

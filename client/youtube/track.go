@@ -8,6 +8,8 @@ import (
 	"html"
 	"net/http"
 	"net/url"
+	"slices"
+	"strings"
 
 	"github.com/zoff-music/vibes-backend/monitoring/tracing"
 
@@ -65,6 +67,11 @@ func (c *Client) GetProviderItem(ctx context.Context, id string) (*vibe.Provider
 	}
 
 	item := result.Items[0]
+	if item.isGloballyBlocked() {
+		return nil, internalerror.ErrProviderItemNotFound{
+			Err: fmt.Errorf("error getting youtube track in GetProviderItem: track %s is blocked worldwide", id),
+		}
+	}
 	if item.Status.MadeForKids {
 		return nil, internalerror.ErrMadeForKids{
 			Err: fmt.Errorf("error getting youtube track in GetProviderItem: made-for-kids videos are not supported"),
@@ -181,3 +188,25 @@ const youtubeLiveBroadcastContent = "live"
 const youtubeUpcomingBroadcastContent = "upcoming"
 
 const youtubeRegionRestrictionCountryThreshold = 100
+
+// isGloballyBlocked distinguishes worldwide unavailability from regional limits.
+// YouTube also represents a worldwide block as an explicitly empty allowed list.
+func (v videoItem) isGloballyBlocked() bool {
+	restriction := v.ContentDetails.RegionRestriction
+	if restriction == nil {
+		return false
+	}
+	if restriction.Allowed != nil {
+		return len(restriction.Allowed) == 0
+	}
+	for _, country := range strings.Fields(youtubeCountryCodes) {
+		if !slices.Contains(restriction.Blocked, country) {
+			return false
+		}
+	}
+	return true
+}
+
+// ISO 3166-1 alpha-2 countries and territories. Require coverage, not a count:
+// duplicate or unknown provider codes must never cause a worldwide deletion.
+const youtubeCountryCodes = "AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW"

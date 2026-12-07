@@ -97,7 +97,7 @@ func (c *Client) SearchProviderItems(ctx context.Context, query string, roomType
 			videoItem.Status.MadeForKids ||
 			!videoItem.Status.Embeddable ||
 			(roomType == vibe.RoomTypeMusic && videoItem.Snippet.CategoryID != youtubeMusicCategoryID) ||
-			videoItem.isLiveVideo() {
+			videoItem.isLiveVideo() || videoItem.isGloballyBlocked() {
 			continue
 		}
 		durationSeconds, err := youtubeDurationSeconds(
