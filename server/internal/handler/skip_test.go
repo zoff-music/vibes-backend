@@ -94,3 +94,43 @@ func TestSkipMetadataReport(t *testing.T) {
 		})
 	}
 }
+
+type playbackFailureFixture struct {
+	vibe.PlaybackFailureV2Storage
+	scheduled string
+}
+
+func (f *playbackFailureFixture) GetPlaybackStateV2(context.Context, string) (*vibe.PlaybackStateV2, error) {
+	return &vibe.PlaybackStateV2{RoomID: "room", CurrentPlaylistItem: &vibe.PlaylistItem{ID: "current"}}, nil
+}
+func (f *playbackFailureFixture) SchedulePlaylistItemMetadataRefresh(_ context.Context, roomID, itemID string) error {
+	f.scheduled = roomID + "/" + itemID
+	return nil
+}
+func TestWebPlaybackFailureRefresh(t *testing.T) {
+	tests := []struct {
+		name, itemID, userID, scheduled string
+		status                          int
+	}{
+		{name: "web failure schedules without skipping", itemID: "current", userID: "user", scheduled: "room/current", status: 200},
+		{name: "stale report does not flag next track", itemID: "previous", userID: "user", status: 409},
+		{name: "session required", itemID: "current", status: 401},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &playbackFailureFixture{}
+			body, err := json.Marshal(vibe.PlaybackFailureRequestV2{PlaylistItemID: tt.itemID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest("POST", "/rooms/room/failures", bytes.NewReader(body))
+			req = mux.SetURLVars(req, map[string]string{"id": "room"})
+			req = req.WithContext(context.WithValue(req.Context(), helper.SessionKey, vibe.SessionPayload{UserID: tt.userID}))
+			response := httptest.NewRecorder()
+			ReportPlaybackFailureV2(f, nil, nil)(response, req)
+			if response.Code != tt.status || f.scheduled != tt.scheduled {
+				t.Fatalf("status=%d scheduled=%q body=%s", response.Code, f.scheduled, response.Body.String())
+			}
+		})
+	}
+}

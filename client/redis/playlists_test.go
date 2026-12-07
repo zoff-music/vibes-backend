@@ -23,11 +23,13 @@ func TestMetadataCache(t *testing.T) {
 		force       bool
 		provider    string
 		unavailable bool
+		restriction string
 	}{
 		{name: "duplicates reuse verified metadata", provider: "youtube"},
 		{name: "error report bypasses cached metadata", provider: "youtube", force: true},
 		{name: "providers have separate keys", provider: "soundcloud"},
 		{name: "unavailable result is cached", provider: "youtube", unavailable: true},
+		{name: "embedding disabled overrides cached search", provider: "youtube", restriction: vibe.PlaybackRestrictionEmbedding},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -56,10 +58,30 @@ func TestMetadataCache(t *testing.T) {
 				t.Fatal("duplicate lookup acquired lease")
 			}
 			checkedAt := time.Now().UTC()
-			metadata := vibe.ProviderMetadata{Item: vibe.ProviderItem{Title: "Verified"}, Unavailable: tt.unavailable, CheckedAt: checkedAt}
+			metadata := vibe.ProviderMetadata{Item: vibe.ProviderItem{Title: "Verified", PlaybackRestriction: tt.restriction}, Unavailable: tt.unavailable, CheckedAt: checkedAt}
 			completed, err := c.CompleteMetadata(ctx, "youtube", "video", claim.Token, metadata, time.Minute)
 			if err != nil || !completed {
 				t.Fatalf("complete=%v error=%v", completed, err)
+			}
+			// A stale search result written after verification cannot resurrect a removed video.
+			err = c.CacheProviderItems(ctx, "youtube", []vibe.ProviderItem{{ID: "video", Title: "Old search result"}, {ID: "other", Title: "Other"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cached, err := c.GetCachedProviderItem(ctx, "youtube", "video")
+			if err != nil {
+				t.Fatal(err)
+			}
+			blocked := tt.unavailable || tt.restriction == vibe.PlaybackRestrictionEmbedding
+			if cached.IsEmpty() != blocked {
+				t.Fatalf("cached item unavailable=%v, want=%v", cached.IsEmpty(), blocked)
+			}
+			batch, err := c.GetCachedProviderItems(ctx, []vibe.CachedProviderItemKey{{Provider: "youtube", ID: "video"}, {Provider: "youtube", ID: "other"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(batch) != 2 || batch[0].IsEmpty() != blocked || batch[1].ID != "other" {
+				t.Fatalf("unexpected batch: %+v", batch)
 			}
 			next, err := c.GetOrClaimMetadata(ctx, tt.provider, "video", tt.force)
 			if err != nil {
