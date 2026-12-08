@@ -108,6 +108,17 @@ func UpdatePlaybackStateV2(
 			return
 		}
 
+		positionMs, err := req.Milliseconds()
+		if err != nil {
+			handleError(
+				w,
+				fmt.Errorf("error reading playback position: %w", err),
+				http.StatusBadRequest,
+				false,
+			)
+			return
+		}
+
 		switch req.Action {
 		case vibe.RoomActionPlay, vibe.RoomActionPause, vibe.RoomActionSeek:
 			// Allowed
@@ -158,7 +169,7 @@ func UpdatePlaybackStateV2(
 				return
 			}
 
-			state.PositionMs = req.PositionMs
+			state.PositionMs = positionMs
 			if req.Action == vibe.RoomActionPlay {
 				state.IsPlaying = true
 			}
@@ -221,7 +232,7 @@ func UpdatePlaybackStateV2(
 			return
 		}
 
-		state, err = db.UpdatePlaybackV2(ctx, roomID, userID, req.Action, req.PositionMs)
+		state, err = db.UpdatePlaybackV2(ctx, roomID, userID, req.Action, positionMs)
 		if err != nil {
 			var permissionError internalerror.ErrorCodeWrapper
 			isHostDenial := errors.As(err, &permissionError) &&
