@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 980" role="img" aria-labelledby="title description">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 1065" role="img" aria-labelledby="title description">
   <title id="title">Zoff application architecture</title>
   <desc id="description">
-    High-level architecture showing the seven frontend applications, shared frontend packages,
+    High-level architecture showing the eight frontend applications, shared frontend packages,
     Go backend, PostgreSQL, Redis, migrator, and media, Cast, and playlist-generation providers
     supporting MUSIC and WATCH rooms.
   </desc>
@@ -74,12 +74,12 @@
     </marker>
   </defs>
 
-  <rect class="canvas" width="1400" height="980"/>
+  <rect class="canvas" width="1400" height="1065"/>
 
   <!-- Frontend applications and shared packages -->
-  <rect class="boundary" x="25" y="25" width="430" height="720" rx="14"/>
+  <rect class="boundary" x="25" y="25" width="430" height="805" rx="14"/>
   <text class="group-title" x="47" y="56">FRONTEND APPLICATIONS</text>
-  <text class="detail" x="240" y="80">MUSIC + WATCH · web · mobile · TV · Cast</text>
+  <text class="detail" x="240" y="80">MUSIC + WATCH · web · desktop · mobile · TV · Cast</text>
 
   <rect class="node frontend" x="55" y="105" width="175" height="65" rx="9"/>
   <text class="title" x="142.5" y="132">Platform</text>
@@ -106,25 +106,29 @@
   <text class="detail" x="337.5" y="323">Expo · iOS · Android</text>
 
   <rect class="node frontend" x="55" y="360" width="370" height="70" rx="9"/>
-  <text class="title" x="240" y="388">TV</text>
-  <text class="detail" x="240" y="411">Expo Android TV · Samsung Tizen renderer</text>
+  <text class="title" x="240" y="388">Desktop</text>
+  <text class="detail" x="240" y="411">Tauri · macOS · Windows · Linux</text>
 
-  <text class="group-title" x="55" y="475">SHARED FRONTEND PACKAGES</text>
+  <rect class="node frontend" x="55" y="445" width="370" height="70" rx="9"/>
+  <text class="title" x="240" y="473">TV</text>
+  <text class="detail" x="240" y="496">Expo Android TV · Samsung Tizen renderer</text>
 
-  <rect class="node shared" x="55" y="495" width="370" height="55" rx="9"/>
-  <text class="title" x="240" y="518">@vibes/api · @vibes/models</text>
-  <text class="detail" x="240" y="538">Typed REST and SSE · schemas and domain types</text>
+  <text class="group-title" x="55" y="560">SHARED FRONTEND PACKAGES</text>
 
-  <rect class="node shared" x="55" y="570" width="370" height="55" rx="9"/>
-  <text class="title" x="240" y="593">@vibes/shared · @vibes/ui</text>
-  <text class="detail" x="240" y="613">State and utilities · web, native, and shared renderers</text>
+  <rect class="node shared" x="55" y="580" width="370" height="55" rx="9"/>
+  <text class="title" x="240" y="603">@vibes/api · @vibes/models</text>
+  <text class="detail" x="240" y="623">Typed REST and SSE · schemas and domain types</text>
 
-  <rect class="node shared" x="55" y="645" width="370" height="55" rx="9"/>
-  <text class="title" x="240" y="668">Serve · Tailwind · iconography</text>
-  <text class="detail" x="240" y="688">SSR runtime · styling · generated icon exports</text>
+  <rect class="node shared" x="55" y="655" width="370" height="55" rx="9"/>
+  <text class="title" x="240" y="678">@vibes/shared · @vibes/ui</text>
+  <text class="detail" x="240" y="698">State and utilities · web, native, and shared renderers</text>
+
+  <rect class="node shared" x="55" y="730" width="370" height="55" rx="9"/>
+  <text class="title" x="240" y="753">Serve · Tailwind · iconography</text>
+  <text class="detail" x="240" y="773">SSR runtime · styling · generated icon exports</text>
 
   <!-- Go backend -->
-  <rect class="boundary" x="510" y="25" width="370" height="720" rx="14"/>
+  <rect class="boundary" x="510" y="25" width="370" height="805" rx="14"/>
   <text class="group-title" x="532" y="56">VIBES BACKEND</text>
   <text class="detail" x="695" y="80">Single Go application</text>
 
@@ -152,7 +156,7 @@
   <text class="detail" x="695" y="660">Handlers depend on minimal vibe interfaces</text>
 
   <!-- External platforms and providers -->
-  <rect class="boundary" x="935" y="25" width="440" height="720" rx="14"/>
+  <rect class="boundary" x="935" y="25" width="440" height="805" rx="14"/>
   <text class="group-title" x="957" y="56">EXTERNAL PLATFORMS AND PROVIDERS</text>
 
   <rect class="node external" x="970" y="105" width="370" height="110" rx="9"/>
@@ -178,30 +182,30 @@
   <path class="connector-both" d="M 840 370 L 970 370"/>
   <text class="edge-label" x="905" y="358">Generation API</text>
 
-  <path class="connector-both" d="M 455 550 L 500 550 L 500 720 L 910 720 L 910 550 L 970 550"/>
-  <text class="edge-label" x="705" y="710">Official provider players and Cast SDK</text>
+  <path class="connector-both" d="M 455 635 L 500 635 L 500 805 L 910 805 L 910 550 L 970 550"/>
+  <text class="edge-label" x="705" y="795">Official provider players and Cast SDK</text>
 
   <!-- Data stores -->
-  <text class="group-title" x="25" y="805">DATA AND SCHEMA</text>
+  <text class="group-title" x="25" y="890">DATA AND SCHEMA</text>
 
-  <rect class="node backend" x="55" y="845" width="240" height="70" rx="9"/>
-  <text class="title" x="175" y="874">Vibes migrator</text>
-  <text class="detail" x="175" y="897">PostgreSQL schema migrations</text>
+  <rect class="node backend" x="55" y="930" width="240" height="70" rx="9"/>
+  <text class="title" x="175" y="959">Vibes migrator</text>
+  <text class="detail" x="175" y="982">PostgreSQL schema migrations</text>
 
-  <path class="node storage" d="M 390 839 C 390 819, 650 819, 650 839 L 650 901 C 650 921, 390 921, 390 901 Z"/>
-  <ellipse class="node storage" cx="520" cy="839" rx="130" ry="20"/>
-  <path class="boundary" d="M 390 901 C 390 921, 650 921, 650 901"/>
-  <text class="title" x="520" y="871">PostgreSQL</text>
-  <text class="detail" x="520" y="893">Typed rooms · playlist items · playback</text>
+  <path class="node storage" d="M 390 924 C 390 904, 650 904, 650 924 L 650 986 C 650 1006, 390 1006, 390 986 Z"/>
+  <ellipse class="node storage" cx="520" cy="924" rx="130" ry="20"/>
+  <path class="boundary" d="M 390 986 C 390 1006, 650 1006, 650 986"/>
+  <text class="title" x="520" y="956">PostgreSQL</text>
+  <text class="detail" x="520" y="978">Typed rooms · playlist items · playback</text>
 
-  <path class="node storage" d="M 790 839 C 790 819, 1070 819, 1070 839 L 1070 901 C 1070 921, 790 921, 790 901 Z"/>
-  <ellipse class="node storage" cx="930" cy="839" rx="140" ry="20"/>
-  <path class="boundary" d="M 790 901 C 790 921, 1070 921, 1070 901"/>
-  <text class="title" x="930" y="871">Redis</text>
-  <text class="detail" x="930" y="893">Replay streams · cache · rate limits · statistics</text>
+  <path class="node storage" d="M 790 924 C 790 904, 1070 904, 1070 924 L 1070 986 C 1070 1006, 790 1006, 790 986 Z"/>
+  <ellipse class="node storage" cx="930" cy="924" rx="140" ry="20"/>
+  <path class="boundary" d="M 790 986 C 790 1006, 1070 1006, 1070 986"/>
+  <text class="title" x="930" y="956">Redis</text>
+  <text class="detail" x="930" y="978">Replay streams · cache · rate limits · statistics</text>
 
-  <path class="connector" d="M 295 880 L 390 880"/>
-  <path class="connector-both" d="M 650 745 L 650 790 L 520 790 L 520 819"/>
-  <path class="connector-both" d="M 740 745 L 740 790 L 930 790 L 930 819"/>
-  <text class="edge-label" x="342.5" y="868">schema</text>
+  <path class="connector" d="M 295 965 L 390 965"/>
+  <path class="connector-both" d="M 650 830 L 650 875 L 520 875 L 520 904"/>
+  <path class="connector-both" d="M 740 830 L 740 875 L 930 875 L 930 904"/>
+  <text class="edge-label" x="342.5" y="953">schema</text>
 </svg>
