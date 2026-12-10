@@ -170,3 +170,105 @@ func TestPublicRoomRowToPublicRoomV3(t *testing.T) {
 		})
 	}
 }
+
+func TestSearchPublicRoomsV3AndGetRoomsV3WithEnumRoomType(t *testing.T) {
+	url := os.Getenv("VIBES_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("VIBES_TEST_DATABASE_URL is required for Postgres integration tests")
+	}
+
+	db, err := sql.Open("pgx", url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	db.SetMaxOpenConns(1)
+	ctx := context.Background()
+	_, err = db.ExecContext(ctx, `
+		CREATE TYPE pg_temp.room_type AS ENUM ('MUSIC', 'WATCH');
+		CREATE TEMP TABLE rooms (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			room_type pg_temp.room_type NOT NULL,
+			flagged BOOLEAN NOT NULL DEFAULT FALSE,
+			admin_password_hash TEXT
+		);
+		CREATE TEMP TABLE room_settings (
+			room_id TEXT PRIMARY KEY,
+			is_public BOOLEAN NOT NULL DEFAULT TRUE
+		);
+		CREATE TEMP TABLE room_users (
+			room_id TEXT NOT NULL,
+			is_active_listener BOOLEAN NOT NULL DEFAULT TRUE,
+			is_cast_receiver BOOLEAN NOT NULL DEFAULT FALSE,
+			last_seen_at TIMESTAMP NOT NULL DEFAULT NOW()
+		);
+		CREATE TEMP TABLE playlist_items (
+			id TEXT PRIMARY KEY,
+			room_id TEXT NOT NULL,
+			source_type TEXT NOT NULL,
+			source_id TEXT NOT NULL,
+			provider_url TEXT NOT NULL DEFAULT '',
+			playback_restriction TEXT NOT NULL DEFAULT '',
+			title TEXT NOT NULL,
+			publisher TEXT NOT NULL,
+			thumbnail_url TEXT NOT NULL,
+			duration INT NOT NULL,
+			added_at TIMESTAMP NOT NULL DEFAULT NOW()
+		);
+		CREATE TEMP TABLE playback_state (
+			room_id TEXT PRIMARY KEY,
+			current_playlist_item_id TEXT,
+			is_playing BOOLEAN NOT NULL DEFAULT FALSE
+		);
+		CREATE TEMP TABLE room_playlist_item_counts (
+			room_id TEXT NOT NULL,
+			source_type TEXT NOT NULL,
+			item_count INT NOT NULL
+		);
+		INSERT INTO rooms VALUES
+			('electro', 'electro', 'MUSIC', FALSE, 'hash'),
+			('cinema', 'cinema', 'WATCH', FALSE, 'hash');
+		INSERT INTO room_settings VALUES ('electro', TRUE), ('cinema', TRUE);
+		INSERT INTO playlist_items (id, room_id, source_type, source_id, title, publisher, thumbnail_url, duration) VALUES
+			('item-1', 'electro', 'youtube', 'abc123', 'Mirage', 'Schrotthagen', 'https://img.youtube.com/vi/abc123/hqdefault.jpg', 155),
+			('item-2', 'cinema', 'youtube', 'def456', 'Blade Runner', 'Studio', 'https://img.youtube.com/vi/def456/hqdefault.jpg', 240);
+		INSERT INTO playback_state VALUES ('electro', 'item-1', TRUE), ('cinema', 'item-2', FALSE);
+		INSERT INTO room_playlist_item_counts VALUES ('electro', 'youtube', 5), ('cinema', 'youtube', 3);
+	`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c := Client{DB: db, enabledProviders: []string{"youtube", "soundcloud"}}
+	if err := c.prepareSearchPublicRoomsV3Stmt(); err != nil {
+		t.Fatalf("prepareSearchPublicRoomsV3Stmt failed: %v", err)
+	}
+	if err := c.prepareGetRoomsV3Stmt(); err != nil {
+		t.Fatalf("prepareGetRoomsV3Stmt failed: %v", err)
+	}
+
+	allRooms, err := c.SearchPublicRoomsV3(ctx, vibe.PublicRoomSearch{From: 0, To: 10})
+	if err != nil {
+		t.Fatalf("SearchPublicRoomsV3 (all) failed: %v", err)
+	}
+	if len(allRooms.Rooms) != 2 || allRooms.Rooms[0].CurrentPlaylistItem == nil || !allRooms.Rooms[0].IsPlaying {
+		t.Fatalf("unexpected allRooms result: %+v", allRooms.Rooms)
+	}
+
+	watchRooms, err := c.SearchPublicRoomsV3(ctx, vibe.PublicRoomSearch{From: 0, To: 10, RoomType: vibe.RoomTypeWatch})
+	if err != nil {
+		t.Fatalf("SearchPublicRoomsV3 (watch) failed: %v", err)
+	}
+	if len(watchRooms.Rooms) != 1 || watchRooms.Rooms[0].ID != "cinema" {
+		t.Fatalf("unexpected watchRooms result: %+v", watchRooms.Rooms)
+	}
+
+	byID, err := c.GetRoomsV3(ctx, vibe.RoomsSearchV3{IDs: []string{"electro"}, From: 0, To: 10})
+	if err != nil {
+		t.Fatalf("GetRoomsV3 failed: %v", err)
+	}
+	if len(byID.Rooms) != 1 || byID.Rooms[0].CurrentPlaylistItem == nil || byID.Rooms[0].CurrentPlaylistItem.Title != "Mirage" {
+		t.Fatalf("unexpected GetRoomsV3 result: %+v", byID.Rooms)
+	}
+}

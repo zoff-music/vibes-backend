@@ -1296,7 +1296,7 @@ func (c *Client) prepareSearchPublicRoomsV3Stmt() error {
 			JOIN counts_q c ON c.room_id = a.id
 			WHERE b.is_public
 			AND NOT a.flagged
-			AND ($7 = '' OR a.room_type = $7)
+			AND ($7::TEXT = '' OR a.room_type::TEXT = $7::TEXT)
 			AND a.admin_password_hash IS NOT NULL
 			AND a.admin_password_hash != ''
 			AND ($1 = '' OR a.name ILIKE '%' || $1 || '%')
@@ -1404,7 +1404,7 @@ func (c *Client) SearchPublicRoomsV3(
 		c.enabledProviders,
 		search.From,
 		search.To-search.From+1,
-		roomType,
+		string(roomType),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("error searching public rooms: %w", err)
