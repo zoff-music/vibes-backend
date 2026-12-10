@@ -17,6 +17,7 @@ sections explain how those boundaries support live rooms and background work.
 | Embed web app | Standalone embeddable room player |
 | Remote web app | Lightweight controller that pairs with another Zoff screen |
 | Cast receiver | Chromecast receiver for synchronized provider playback |
+| Desktop app | Tauri application for macOS, Windows, and Linux that runs the Platform UI with native menus, media keys, and a floating player window |
 | Mobile app | Native Expo application for iOS and Android phones and tablets |
 | TV app | One television product delivered through native Expo Android TV and DOM-based Samsung Tizen renderers |
 | Shared frontend packages | Typed API and SSE access, schemas, domain models, state, utilities, renderer-specific UI, SSR serving, styling, and icon exports |
@@ -30,10 +31,11 @@ sections explain how those boundaries support live rooms and background work.
 
 ## Frontend architecture
 
-All seven applications live in the `zoff-music/vibes-frontend` pnpm workspace.
+All eight applications live in the `zoff-music/vibes-frontend` pnpm workspace.
 The web applications use DOM rendering; Platform, Admin, Embed, and Remote use
-React Router SSR, while Cast uses a standalone Vite receiver runtime with React
-Router data routes. Mobile is
+Smolter (Preact) SSR, while Cast uses a standalone Vite receiver runtime with
+Smolter data routes. Desktop is a Tauri shell that embeds the Platform client
+build and adds native operations through a typed bridge. Mobile is
 native-only Expo for iOS and Android. TV shares one room/session layer across two
 delivery targets: an Expo/React Native renderer for Android TV and a DOM renderer
 packaged for Samsung Tizen.
@@ -43,18 +45,17 @@ same workspace packages through explicit platform boundaries:
 
 - `@vibes/api` is the only owner of backend REST calls, SSE subscriptions, and
   the generated wire contract.
-- `@vibes/models` owns compiled Zod 4 validation schemas and derived domain types.
+- `@vibes/models` owns Valibot validation schemas and derived domain types.
 - `@vibes/shared` owns renderer-neutral hooks, stores, constants, and utilities.
 - `@vibes/ui/web`, `@vibes/ui/native`, and `@vibes/ui/shared` keep DOM, React
   Native, and renderer-neutral presentation separate.
 - `@vibes/serve` provides the shared SSR server, metrics, and tracing support.
-- `@vibes/native-router` provides shared native routing support.
 - The Tailwind and iconography packages provide shared styling configuration
   and generated icon exports.
 
 REST capabilities in `@vibes/api` are React-free. Reusable SSE hooks manage
 subscription lifecycles, while application state remains app-owned. DOM apps,
-including Cast and Tizen, perform REST work in React Router loaders/client
+including Cast and Tizen, perform REST work in Smolter loaders/client
 loaders and actions/client actions. Native app hooks compose the same typed
 capabilities without importing DOM workflows.
 
@@ -218,7 +219,9 @@ during a rolling deployment.
 
 The backend ships as a static Go binary in a scratch image. Frontend SSR apps
 use the shared Node serving package; Cast and Tizen have separate DOM delivery
-targets. Mobile and Android TV use local native builds and their Expo/EAS release
+targets. Desktop installers for macOS, Windows, and Linux ship through their own
+release pipeline.
+Mobile and Android TV use local native builds and their Expo/EAS release
 configuration, independent of web deployment. Documentation-only updates do not
 require a native app release.
 
