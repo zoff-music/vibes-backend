@@ -6,6 +6,7 @@ import (
 	"os"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/zoff-music/vibes-backend/vibe"
 )
@@ -93,6 +94,78 @@ func TestGetItemsV3RankedPages(t *testing.T) {
 			}
 			if !slices.Equal(ids, tt.ids) || result.Total != tt.total {
 				t.Fatalf("got items %v and total %d, want %v and %d", ids, result.Total, tt.ids, tt.total)
+			}
+		})
+	}
+}
+
+func TestPublicRoomRowToPublicRoomV3(t *testing.T) {
+	addedAt := time.Date(2026, 12, 10, 1, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name      string
+		row       publicRoomRow
+		isPlaying bool
+		itemID    string
+		itemTitle string
+	}{
+		{
+			name: "maps room with current playing item",
+			row: publicRoomRow{
+				ID:                      sql.NullString{String: "electro", Valid: true},
+				Name:                    sql.NullString{String: "Electro", Valid: true},
+				RoomType:                sql.NullString{String: string(vibe.RoomTypeMusic), Valid: true},
+				ListenerCount:           sql.NullInt64{Int64: 4, Valid: true},
+				PlaylistItemCount:       sql.NullInt64{Int64: 28, Valid: true},
+				IsPlaying:               sql.NullBool{Bool: true, Valid: true},
+				CurrentItemID:           sql.NullString{String: "item-1", Valid: true},
+				CurrentItemSourceType:   sql.NullString{String: vibe.SourceTypeYouTube, Valid: true},
+				CurrentItemSourceID:     sql.NullString{String: "dQw4w9WgXcQ", Valid: true},
+				CurrentItemTitle:        sql.NullString{String: "Midnight City", Valid: true},
+				CurrentItemPublisher:    sql.NullString{String: "M83", Valid: true},
+				CurrentItemThumbnailURL: sql.NullString{String: "https://img.youtube.com/vi/dQw4w9WgXcQ/hqdefault.jpg", Valid: true},
+				CurrentItemDuration:     sql.NullInt64{Int64: 243, Valid: true},
+				CurrentItemAddedAt:      sql.NullTime{Time: addedAt, Valid: true},
+			},
+			isPlaying: true,
+			itemID:    "item-1",
+			itemTitle: "Midnight City",
+		},
+		{
+			name: "omits current item when playback state is empty",
+			row: publicRoomRow{
+				ID:                sql.NullString{String: "chill", Valid: true},
+				Name:              sql.NullString{String: "Chill", Valid: true},
+				RoomType:          sql.NullString{String: string(vibe.RoomTypeWatch), Valid: true},
+				ListenerCount:     sql.NullInt64{Int64: 0, Valid: true},
+				PlaylistItemCount: sql.NullInt64{Int64: 12, Valid: true},
+			},
+			isPlaying: false,
+			itemID:    "",
+			itemTitle: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			room, err := tt.row.toPublicRoomV3()
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if room.IsPlaying != tt.isPlaying {
+				t.Fatalf("got isPlaying %v, want %v", room.IsPlaying, tt.isPlaying)
+			}
+			if tt.itemID == "" {
+				if room.CurrentPlaylistItem != nil {
+					t.Fatalf("expected nil currentPlaylistItem, got %+v", room.CurrentPlaylistItem)
+				}
+				return
+			}
+			if room.CurrentPlaylistItem == nil {
+				t.Fatalf("expected currentPlaylistItem %q, got nil", tt.itemID)
+			}
+			if room.CurrentPlaylistItem.ID != tt.itemID || room.CurrentPlaylistItem.Title != tt.itemTitle {
+				t.Fatalf("got item %+v, want id=%q title=%q", room.CurrentPlaylistItem, tt.itemID, tt.itemTitle)
 			}
 		})
 	}

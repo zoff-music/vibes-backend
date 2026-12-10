@@ -237,9 +237,31 @@ func (c *Client) prepareGetRoomsV3Stmt() error {
 		totals_q AS (
 			SELECT COUNT(*) AS total FROM selected_rooms_q
 		)
-		SELECT b.id, b.name, b.room_type, b.listener_count, b.playlist_item_count, a.total
+		SELECT
+			b.id,
+			b.name,
+			b.room_type,
+			b.listener_count,
+			b.playlist_item_count,
+			a.total,
+			c.is_playing,
+			d.id,
+			d.source_type,
+			d.source_id,
+			d.provider_url,
+			d.title,
+			d.publisher,
+			d.thumbnail_url,
+			d.duration,
+			d.added_at,
+			d.playback_restriction
 		FROM totals_q a
 		LEFT JOIN page_q b ON TRUE
+		LEFT JOIN playback_state c ON c.room_id = b.id
+		LEFT JOIN playlist_items d
+			ON d.room_id = b.id
+			AND d.id = c.current_playlist_item_id
+			AND d.source_type = ANY($3::TEXT[])
 		ORDER BY b.request_position, b.listener_count DESC, b.playlist_item_count DESC, b.id DESC
 	`)
 	if err != nil {

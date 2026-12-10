@@ -382,11 +382,22 @@ func (c *Client) getRoomByName(ctx context.Context, name string, userID string) 
 }
 
 type publicRoomRow struct {
-	ID                sql.NullString
-	Name              sql.NullString
-	RoomType          sql.NullString
-	ListenerCount     sql.NullInt64
-	PlaylistItemCount sql.NullInt64
+	ID                             sql.NullString
+	Name                           sql.NullString
+	RoomType                       sql.NullString
+	ListenerCount                  sql.NullInt64
+	PlaylistItemCount              sql.NullInt64
+	IsPlaying                      sql.NullBool
+	CurrentItemID                  sql.NullString
+	CurrentItemSourceType          sql.NullString
+	CurrentItemSourceID            sql.NullString
+	CurrentItemProviderURL         sql.NullString
+	CurrentItemTitle               sql.NullString
+	CurrentItemPublisher           sql.NullString
+	CurrentItemThumbnailURL        sql.NullString
+	CurrentItemDuration            sql.NullInt64
+	CurrentItemAddedAt             sql.NullTime
+	CurrentItemPlaybackRestriction sql.NullString
 }
 
 // prepareRoomExistsStmt prepares the RoomExistsStatement.
@@ -1285,7 +1296,7 @@ func (c *Client) prepareSearchPublicRoomsV3Stmt() error {
 			JOIN counts_q c ON c.room_id = a.id
 			WHERE b.is_public
 			AND NOT a.flagged
-			AND a.room_type = $7
+			AND ($7 = '' OR a.room_type = $7)
 			AND a.admin_password_hash IS NOT NULL
 			AND a.admin_password_hash != ''
 			AND ($1 = '' OR a.name ILIKE '%' || $1 || '%')
@@ -1332,9 +1343,31 @@ func (c *Client) prepareSearchPublicRoomsV3Stmt() error {
 		totals_q AS (
 			SELECT COUNT(*) AS total FROM filtered_q
 		)
-		SELECT b.id, b.name, b.room_type, b.listener_count, b.playlist_item_count, a.total
+		SELECT
+			b.id,
+			b.name,
+			b.room_type,
+			b.listener_count,
+			b.playlist_item_count,
+			a.total,
+			c.is_playing,
+			d.id,
+			d.source_type,
+			d.source_id,
+			d.provider_url,
+			d.title,
+			d.publisher,
+			d.thumbnail_url,
+			d.duration,
+			d.added_at,
+			d.playback_restriction
 		FROM totals_q a
 		LEFT JOIN page_q b ON TRUE
+		LEFT JOIN playback_state c ON c.room_id = b.id
+		LEFT JOIN playlist_items d
+			ON d.room_id = b.id
+			AND d.id = c.current_playlist_item_id
+			AND d.source_type = ANY($4::TEXT[])
 		ORDER BY b.listener_count DESC, b.playlist_item_count DESC, b.id DESC
 	`)
 	if err != nil {
@@ -1354,11 +1387,7 @@ func (c *Client) SearchPublicRoomsV3(
 	defer span.End()
 
 	roomType := search.RoomType
-	if roomType == "" {
-		roomType = vibe.RoomTypeMusic
-	}
-
-	if !roomType.IsValid() {
+	if roomType != "" && !roomType.IsValid() {
 		return nil, fmt.Errorf("error searching public rooms: invalid room type %q", roomType)
 	}
 
@@ -1428,17 +1457,54 @@ type publicRoomResultRow struct {
 }
 
 func (r *publicRoomRow) toPublicRoomV3() (*vibe.PublicRoomV3, error) {
-	return &vibe.PublicRoomV3{
+	room := &vibe.PublicRoomV3{
 		ID:                r.ID.String,
 		Name:              r.Name.String,
 		RoomType:          vibe.RoomType(r.RoomType.String),
 		ListenerCount:     int(r.ListenerCount.Int64),
 		PlaylistItemCount: int(r.PlaylistItemCount.Int64),
-	}, nil
+		IsPlaying:         r.IsPlaying.Bool,
+	}
+
+	if r.CurrentItemID.Valid && r.CurrentItemID.String != "" {
+		room.CurrentPlaylistItem = &vibe.PlaylistItem{
+			ID:                  r.CurrentItemID.String,
+			RoomID:              r.ID.String,
+			SourceType:          r.CurrentItemSourceType.String,
+			SourceID:            r.CurrentItemSourceID.String,
+			ProviderURL:         r.CurrentItemProviderURL.String,
+			Title:               r.CurrentItemTitle.String,
+			Publisher:           r.CurrentItemPublisher.String,
+			ThumbnailURL:        r.CurrentItemThumbnailURL.String,
+			Duration:            int(r.CurrentItemDuration.Int64),
+			AddedAt:             r.CurrentItemAddedAt.Time,
+			PlaybackRestriction: r.CurrentItemPlaybackRestriction.String,
+		}
+	}
+
+	return room, nil
 }
 
 func (r *publicRoomResultRow) scanRows(rows *sql.Rows) error {
-	err := rows.Scan(&r.ID, &r.Name, &r.RoomType, &r.ListenerCount, &r.PlaylistItemCount, &r.Total)
+	err := rows.Scan(
+		&r.ID,
+		&r.Name,
+		&r.RoomType,
+		&r.ListenerCount,
+		&r.PlaylistItemCount,
+		&r.Total,
+		&r.IsPlaying,
+		&r.CurrentItemID,
+		&r.CurrentItemSourceType,
+		&r.CurrentItemSourceID,
+		&r.CurrentItemProviderURL,
+		&r.CurrentItemTitle,
+		&r.CurrentItemPublisher,
+		&r.CurrentItemThumbnailURL,
+		&r.CurrentItemDuration,
+		&r.CurrentItemAddedAt,
+		&r.CurrentItemPlaybackRestriction,
+	)
 	if err != nil {
 		return fmt.Errorf("error scanning public room result row: %w", err)
 	}

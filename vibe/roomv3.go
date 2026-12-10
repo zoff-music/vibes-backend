@@ -7,11 +7,13 @@ import (
 )
 
 type PublicRoomV3 struct {
-	ID                string   `json:"id"`
-	Name              string   `json:"name"`
-	RoomType          RoomType `json:"roomType"`
-	ListenerCount     int      `json:"listenerCount"`
-	PlaylistItemCount int      `json:"playlistItemCount"`
+	ID                  string        `json:"id"`
+	Name                string        `json:"name"`
+	RoomType            RoomType      `json:"roomType"`
+	ListenerCount       int           `json:"listenerCount"`
+	PlaylistItemCount   int           `json:"playlistItemCount"`
+	IsPlaying           bool          `json:"isPlaying,omitempty"`
+	CurrentPlaylistItem *PlaylistItem `json:"currentPlaylistItem,omitempty"`
 }
 
 type PublicRoomResultV3 struct {
