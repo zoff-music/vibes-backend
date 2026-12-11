@@ -276,7 +276,7 @@ func (c *Client) prepareProcessNextExpiredPlaybackV2Stmt() error {
 			WHERE a.is_playing
 			AND COALESCE(a.review_at, '-infinity'::timestamptz) <= NOW()
 			AND (b.mode = 'server' OR b.mode = 'host')
-			AND ((EXTRACT(EPOCH FROM (NOW() - a.updated_at)) * 1000) + a.position_ms) >= e.duration::BIGINT * 1000 - 500
+			AND ((EXTRACT(EPOCH FROM (NOW() - a.updated_at)) * 1000) + a.position_ms) >= e.duration::BIGINT * 1000 - 100
 			ORDER BY (
 				SELECT COUNT(*)
 				FROM room_users f
