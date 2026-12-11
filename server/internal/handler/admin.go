@@ -1,12 +1,16 @@
 package handler
 
 import (
+	"cmp"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -714,12 +718,114 @@ func AdminDeleteUser(deleter vibe.AdminUserDeleter) http.HandlerFunc {
 
 const adminSessionDuration = 24 * time.Hour
 
-const adminRoomPageSize = 10
+const adminPageSize = 10
 
-const adminRoomMaximumPageSize = 50
+const adminMaximumPageSize = 50
 
 const adminRoomQueryMaximumLength = 100
 
 const adminRoomOrderAscending = "asc"
 
 const adminRoomOrderDescending = "desc"
+
+// AdminChangelogReactions lists release reaction counts by platform and version.
+//
+// @Summary Search changelog reactions by release
+// @Tags admin
+// @Produce json
+// @Param platform query string false "App platform" Enums(desktop,mobile)
+// @Param q query string false "Release version substring"
+// @Param from query int false "Zero-based first release"
+// @Param to query int false "Zero-based last release, inclusive (maximum 50 releases)"
+// @Success 200 {object} vibe.AdminChangelogReactionResult
+// @Failure 400,401,403,500 {object} vibe.ErrorResponse
+// @Router /api/v1/admin/changelogs/reactions [get]
+func AdminChangelogReactions(db vibe.AdminChangelogReactionSearcher) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		params := r.URL.Query()
+		platform := vibe.ChangelogPlatform(params.Get("platform"))
+		if platform != "" && !platform.Valid() {
+			handleError(
+				w,
+				fmt.Errorf("error invalid changelog platform"),
+				http.StatusBadRequest,
+				false,
+			)
+			return
+		}
+		query := strings.TrimSpace(params.Get("q"))
+		if len(query) > 32 {
+			handleError(
+				w,
+				fmt.Errorf("error changelog version search too long"),
+				http.StatusBadRequest,
+				false,
+			)
+			return
+		}
+
+		from, err := strconv.Atoi(cmp.Or(params.Get("from"), "0"))
+		if err != nil {
+			handleError(
+				w,
+				fmt.Errorf("error parsing first release row: %w", err),
+				http.StatusBadRequest,
+				false,
+			)
+			return
+		}
+		if from < 0 || from > math.MaxInt-adminPageSize {
+			handleError(
+				w,
+				fmt.Errorf("error invalid first release row"),
+				http.StatusBadRequest,
+				false,
+			)
+			return
+		}
+		to, err := strconv.Atoi(cmp.Or(params.Get("to"), strconv.Itoa(from+adminPageSize-1)))
+		if err != nil {
+			handleError(
+				w,
+				fmt.Errorf("error parsing last release row: %w", err),
+				http.StatusBadRequest,
+				false,
+			)
+			return
+		}
+		if to < from || to-from >= adminMaximumPageSize {
+			handleError(
+				w,
+				fmt.Errorf("error invalid changelog release page range"),
+				http.StatusBadRequest,
+				false,
+			)
+			return
+		}
+
+		result, err := db.SearchAdminChangelogReactions(r.Context(), vibe.AdminChangelogReactionSearch{
+			Platform: platform, Query: query, From: from, To: to,
+		})
+		if err != nil {
+			handleError(
+				w,
+				fmt.Errorf("error fetching admin changelog reactions: %w", err),
+				http.StatusInternalServerError,
+				true,
+			)
+			return
+		}
+		body, err := json.Marshal(result)
+		if err != nil {
+			handleError(
+				w,
+				fmt.Errorf("error marshaling admin changelog reactions: %w", err),
+				http.StatusInternalServerError,
+				true,
+			)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(body)
+	}
+}

@@ -91,7 +91,7 @@ func AdminRoomsV2(
 			}
 		}
 
-		to := from + adminRoomPageSize - 1
+		to := from + adminPageSize - 1
 		toValue := r.URL.Query().Get("to")
 		if toValue != "" {
 			to, err = strconv.Atoi(toValue)
@@ -105,7 +105,7 @@ func AdminRoomsV2(
 				return
 			}
 		}
-		if to-from+1 > adminRoomMaximumPageSize {
+		if to-from+1 > adminMaximumPageSize {
 			handleError(
 				w,
 				fmt.Errorf("error room page too large"),

@@ -36,7 +36,7 @@ func GetChangelogReactions(db vibe.ChangelogReactionsFetcher) http.HandlerFunc {
 			return
 		}
 		params := mux.Vars(r)
-		release := vibe.ChangelogRelease{Platform: params["platform"], Version: params["version"]}
+		release := vibe.ChangelogRelease{Platform: vibe.ChangelogPlatform(params["platform"]), Version: params["version"]}
 		if !release.Valid() {
 			handleError(
 				w,
@@ -100,7 +100,7 @@ func UpdateChangelogReactions(db vibe.ChangelogReactionsUpdater) http.HandlerFun
 			return
 		}
 		params := mux.Vars(r)
-		release := vibe.ChangelogRelease{Platform: params["platform"], Version: params["version"]}
+		release := vibe.ChangelogRelease{Platform: vibe.ChangelogPlatform(params["platform"]), Version: params["version"]}
 		if !release.Valid() {
 			handleError(
 				w,
