@@ -30,14 +30,6 @@ type ChangelogReactionRequest struct {
 	Emoji string `json:"emoji"`
 }
 
-func (r ChangelogReactionRequest) Valid() bool {
-	switch r.Emoji {
-	case "👏", "💜", "🪩", "🫠":
-		return true
-	}
-	return false
-}
-
 type ChangelogReactions struct {
 	Selected *string          `json:"selected"`
 	Counts   map[string]int64 `json:"counts"`

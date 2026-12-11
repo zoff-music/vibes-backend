@@ -5,6 +5,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"fmt"
 	"net/http"
+	"regexp"
 
 	"github.com/gorilla/mux"
 	"github.com/zoff-music/vibes-backend/server/internal/helper"
@@ -80,11 +81,12 @@ func GetChangelogReactions(db vibe.ChangelogReactionsFetcher) http.HandlerFunc {
 // @Param platform path string true "App" Enums(desktop,mobile)
 // @Param version path string true "Release version (x.y.z)"
 // @Accept json
-// @Param request body vibe.ChangelogReactionRequest true "Reaction emoji"
+// @Param request body vibe.ChangelogReactionRequest true "One Unicode emoji, including flags, skin tones and joined sequences"
 // @Success 200 {object} vibe.ChangelogReactions
 // @Failure 400,401,500 {object} vibe.ErrorResponse
 // @Router /api/v1/changelogs/{platform}/{version}/reactions [put]
 func UpdateChangelogReactions(db vibe.ChangelogReactionsUpdater) http.HandlerFunc {
+	emoji := regexp.MustCompile(vibe.ChangelogEmojiPattern)
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		session, ok := helper.GetSessionFromContext(ctx)
@@ -110,7 +112,7 @@ func UpdateChangelogReactions(db vibe.ChangelogReactionsUpdater) http.HandlerFun
 		}
 		var request vibe.ChangelogReactionRequest
 		err := jsonv2.UnmarshalRead(http.MaxBytesReader(w, r.Body, 1024), &request)
-		if err != nil || !request.Valid() {
+		if err != nil || !emoji.MatchString(request.Emoji) {
 			handleError(
 				w,
 				fmt.Errorf("error validating changelog reaction"),

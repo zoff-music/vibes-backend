@@ -25,8 +25,8 @@ func TestChangelogReactions(t *testing.T) {
 		selected string
 		counts   map[string]int64
 	}{
-		{"repeated picks count once and edits replace the previous emoji", current, listener, "🪩", map[string]int64{"🪩": 1, "💜": 1}},
-		{"another listener sees their own pick", current, other, "💜", map[string]int64{"🪩": 1, "💜": 1}},
+		{"repeated picks count once and edits replace the previous emoji", current, listener, "👩🏽‍🚀", map[string]int64{"👩🏽‍🚀": 1, "💜": 1}},
+		{"another listener sees their own pick", current, other, "💜", map[string]int64{"👩🏽‍🚀": 1, "💜": 1}},
 		{"the next version starts empty", vibe.ChangelogRelease{Platform: "mobile", Version: "1.0.1"}, listener, "", map[string]int64{}},
 		{"desktop has separate releases", vibe.ChangelogRelease{Platform: "desktop", Version: "1.0.0"}, listener, "", map[string]int64{}},
 	}
@@ -50,7 +50,7 @@ func TestChangelogReactions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, emoji := range []string{"👏", "👏", "🪩"} {
+	for _, emoji := range []string{"👏", "👏", "👩🏽‍🚀"} {
 		err = client.SetChangelogReaction(ctx, current, listener, emoji)
 		if err != nil {
 			t.Fatal(err)
