@@ -13,7 +13,7 @@ RUN go mod download
 
 COPY . .
 
-RUN go run github.com/swaggo/swag/cmd/swag init -d cmd/server,server,server/internal/handler,vibe -g main.go -o swaggerdocs --parseInternal \
+RUN go tool swag init -d cmd/server,server,server/internal/handler,vibe -g main.go -o swaggerdocs --parseInternal \
 	&& CGO_ENABLED=0 go build -trimpath -ldflags '-w -s' -o /out/main cmd/server/main.go
 
 RUN groupadd --system --gid 65532 appuser \
