@@ -1415,14 +1415,13 @@ func AddPlaylistV2(
 
 		cachedItems, err := cache.GetCachedProviderItems(ctx, cacheKeys)
 		if err != nil {
-			log.Printf("error getting cached provider playlist track metadata: %v", err)
-			cachedItems = nil
-		}
-
-		cachedItemsByKey := make(map[vibe.CachedProviderItemKey]vibe.ProviderItem, len(cachedItems))
-		for _, cachedItem := range cachedItems {
-			key := vibe.CachedProviderItemKey{Provider: cachedItem.Source, ID: cachedItem.ID}
-			cachedItemsByKey[key] = cachedItem
+			handleError(
+				w,
+				fmt.Errorf("error checking playlist item availability: %w", err),
+				http.StatusInternalServerError,
+				true,
+			)
+			return
 		}
 
 		playlistItems := make([]vibe.PlaylistItem, 0, len(req.PlaylistItems))
@@ -1434,7 +1433,7 @@ func AddPlaylistV2(
 			}
 			seenItems[key] = true
 
-			providerURL, err := requestedItem.CanonicalProviderURL()
+			_, err = requestedItem.CanonicalProviderURL()
 			if err != nil {
 				handleError(
 					w,
@@ -1445,9 +1444,8 @@ func AddPlaylistV2(
 				return
 			}
 
-			playbackRestriction := ""
-			cachedItem := cachedItemsByKey[key]
-			if cachedItem.IsEmpty() {
+			metadata, ok := cachedItems[key]
+			if !ok {
 				verificationError := "soundcloud_track_verification_required"
 				if requestedItem.SourceType == vibe.SourceTypeYouTube {
 					verificationError = "youtube_track_verification_required"
@@ -1471,38 +1469,9 @@ func AddPlaylistV2(
 				return
 			}
 
-			if !cachedItem.IsEmpty() && !cachedItem.AllowedInRoom(room.RoomType) {
+			cachedItem := metadata.Item
+			if metadata.Unavailable || !cachedItem.AllowedInRoom(room.RoomType) {
 				continue
-			}
-
-			if !cachedItem.IsEmpty() {
-				if vibe.IsLiveVideo(
-					requestedItem.SourceType,
-					cachedItem.DurationSeconds,
-				) {
-					handleError(
-						w,
-						internalerror.ErrorCodeWrapper{
-							Err: fmt.Errorf("error playlist contains a live video"),
-							ResponseBody: internalerror.ErrorCodeResponseBody{
-								Namespace: "vibes-backend",
-								Error:     "youtube_live_video_not_supported",
-								Message:   "Live videos cannot be added to rooms.",
-								Propagate: true,
-							},
-							StatusCode: http.StatusBadRequest,
-						},
-						http.StatusBadRequest,
-						false,
-					)
-					return
-				}
-				playbackRestriction = cachedItem.PlaybackRestriction
-				requestedItem.Title = cachedItem.Title
-				requestedItem.Publisher = cachedItem.Publisher
-				requestedItem.Thumbnail = cachedItem.ThumbnailURL
-				requestedItem.Duration = cachedItem.DurationSeconds
-				providerURL = cachedItem.ProviderURL
 			}
 
 			playlistItems = append(playlistItems, vibe.PlaylistItem{
@@ -1510,12 +1479,12 @@ func AddPlaylistV2(
 				RoomID:              roomID,
 				SourceType:          requestedItem.SourceType,
 				SourceID:            requestedItem.SourceID,
-				ProviderURL:         providerURL,
-				PlaybackRestriction: playbackRestriction,
-				Title:               requestedItem.Title,
-				Publisher:           requestedItem.Publisher,
-				ThumbnailURL:        requestedItem.Thumbnail,
-				Duration:            requestedItem.Duration,
+				ProviderURL:         cachedItem.ProviderURL,
+				PlaybackRestriction: cachedItem.PlaybackRestriction,
+				Title:               cachedItem.Title,
+				Publisher:           cachedItem.Publisher,
+				ThumbnailURL:        cachedItem.ThumbnailURL,
+				Duration:            cachedItem.DurationSeconds,
 				AddedBySessionID:    session.UserID,
 				AddedAt:             time.Now(),
 			})

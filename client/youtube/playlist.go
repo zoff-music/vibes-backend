@@ -157,7 +157,7 @@ func (c *Client) GetProviderPlaylist(
 		}
 		for _, videoID := range videoIDs[start:end] {
 			item, ok := items[videoID]
-			if !ok || item.isLiveVideo() {
+			if !ok || item.isLiveVideo() || item.isGloballyBlocked() {
 				continue
 			}
 

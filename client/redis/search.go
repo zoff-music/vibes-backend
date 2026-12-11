@@ -306,21 +306,23 @@ func (c *Client) GetCachedProviderItem(
 	span, ctx := tracing.StartSpanFromContext(ctx, "GetCachedProviderItem")
 	defer span.End()
 
-	items, err := c.GetCachedProviderItems(ctx, []vibe.CachedProviderItemKey{{Provider: source, ID: sourceID}})
+	key := vibe.CachedProviderItemKey{Provider: source, ID: sourceID}
+	items, err := c.GetCachedProviderItems(ctx, []vibe.CachedProviderItemKey{key})
 	if err != nil {
 		return nil, fmt.Errorf("error getting cached provider item: %w", err)
 	}
-	return &items[0], nil
+	item := items[key].Item
+	return &item, nil
 }
 
 func (c *Client) GetCachedProviderItems(
 	ctx context.Context,
 	keys []vibe.CachedProviderItemKey,
-) ([]vibe.ProviderItem, error) {
+) (map[vibe.CachedProviderItemKey]vibe.ProviderMetadata, error) {
 	span, ctx := tracing.StartSpanFromContext(ctx, "GetCachedProviderItems")
 	defer span.End()
 
-	items := make([]vibe.ProviderItem, len(keys))
+	items := make(map[vibe.CachedProviderItemKey]vibe.ProviderMetadata, len(keys))
 	if c.Redis == nil || len(keys) == 0 {
 		return items, nil
 	}
@@ -361,6 +363,7 @@ func (c *Client) GetCachedProviderItems(
 				return nil, fmt.Errorf("error decoding verified provider metadata: %w", err)
 			}
 			if metadata.Unavailable || metadata.Item.PlaybackRestriction == vibe.PlaybackRestrictionEmbedding {
+				items[key] = vibe.ProviderMetadata{Unavailable: true}
 				continue
 			}
 		}
@@ -374,9 +377,16 @@ func (c *Client) GetCachedProviderItems(
 			return nil, fmt.Errorf("error reading cached provider item in GetCachedProviderItems: %w", err)
 		}
 
-		err = json.Unmarshal(body, &items[index])
+		var item vibe.ProviderItem
+		err = json.Unmarshal(body, &item)
 		if err != nil {
 			return nil, fmt.Errorf("error unmarshaling cached provider item in GetCachedProviderItems: %w", err)
+		}
+		if item.Source == "" {
+			item.Source = key.Provider
+		}
+		if item.ID == key.ID && item.Source == key.Provider {
+			items[key] = vibe.ProviderMetadata{Item: item}
 		}
 	}
 

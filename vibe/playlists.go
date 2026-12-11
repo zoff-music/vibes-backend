@@ -279,6 +279,10 @@ func (p *ProviderPlaylist) IsEmpty() bool {
 	return p.ID == ""
 }
 
+type VerifiedPlaylistItemsCacher interface {
+	CacheVerifiedPlaylistItems(ctx context.Context, source string, items []ProviderItem) ([]ProviderItem, error)
+}
+
 type ProviderPlaylistFetcher interface {
 	GetProviderPlaylist(ctx context.Context, id string, roomType RoomType, accessToken string) (*ProviderPlaylist, error)
 }

@@ -12,6 +12,37 @@ import (
 	"github.com/zoff-music/vibes-backend/vibe"
 )
 
+// CacheVerifiedPlaylistItems returns the same eligible tracks that bulk import can read.
+func (c *Client) CacheVerifiedPlaylistItems(ctx context.Context, source string, items []vibe.ProviderItem) ([]vibe.ProviderItem, error) {
+	span, ctx := tracing.StartSpanFromContext(ctx, "CacheVerifiedPlaylistItems")
+	defer span.End()
+
+	err := c.CacheProviderItems(ctx, source, items)
+	if err != nil {
+		return nil, fmt.Errorf("error caching playlist preview: %w", err)
+	}
+	keys := make([]vibe.CachedProviderItemKey, 0, len(items))
+	for _, item := range items {
+		keys = append(keys, vibe.CachedProviderItemKey{Provider: source, ID: item.ID})
+	}
+	metadata, err := c.GetCachedProviderItems(ctx, keys)
+	if err != nil {
+		return nil, fmt.Errorf("error checking cached playlist preview: %w", err)
+	}
+
+	available := make([]vibe.ProviderItem, 0, len(items))
+	for _, key := range keys {
+		result, ok := metadata[key]
+		if !ok {
+			return nil, fmt.Errorf("error verifying playlist preview: missing metadata for %s item %s", key.Provider, key.ID)
+		}
+		if !result.Unavailable {
+			available = append(available, result.Item)
+		}
+	}
+	return available, nil
+}
+
 // GetOrClaimMetadata atomically reads a verified source result or leases one
 // provider lookup across all backend pods. Error reports discard cached results.
 func (c *Client) GetOrClaimMetadata(ctx context.Context, provider, sourceID string, force bool) (*vibe.ProviderMetadataLookup, error) {

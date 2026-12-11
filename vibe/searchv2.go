@@ -110,7 +110,7 @@ type CachedProviderItemFetcher interface {
 }
 
 type CachedProviderItemsFetcher interface {
-	GetCachedProviderItems(ctx context.Context, keys []CachedProviderItemKey) ([]ProviderItem, error)
+	GetCachedProviderItems(ctx context.Context, keys []CachedProviderItemKey) (map[CachedProviderItemKey]ProviderMetadata, error)
 }
 
 type CachedProviderItemsCreator interface {
