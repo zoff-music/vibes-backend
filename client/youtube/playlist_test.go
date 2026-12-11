@@ -51,3 +51,47 @@ func TestPlaylistAuthorization(t *testing.T) {
 		})
 	}
 }
+
+func TestPlaylistRegionalAvailability(t *testing.T) {
+	tests := []struct {
+		name        string
+		restriction *videoRegionRestriction
+		wantItems   int
+	}{
+		{"available everywhere", nil, 1},
+		{"available in one region", &videoRegionRestriction{Allowed: []string{"NO"}}, 1},
+		{"unavailable everywhere", &videoRegionRestriction{Allowed: []string{}}, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/playlistItems":
+					page := youtubePlaylistItemsResponse{Items: []youtubePlaylistItem{
+						{ContentDetails: youtubePlaylistItemContentDetails{VideoID: "video"}},
+					}}
+					_ = json.NewEncoder(w).Encode(page)
+				case "/videos":
+					video := videoItem{
+						ID:             "video",
+						Snippet:        videoSnippet{CategoryID: youtubeMusicCategoryID},
+						Status:         videoStatus{Embeddable: true},
+						ContentDetails: videoContentDetails{Duration: "PT1M", RegionRestriction: tt.restriction},
+					}
+					_ = json.NewEncoder(w).Encode(videoResponse{Items: []videoItem{video}})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(upstream.Close)
+			c := Client{apiKey: "test-key", Endpoint: upstream.URL, HTTPClient: client.HTTPClient{Client: upstream.Client()}}
+			playlist, err := c.GetProviderPlaylist(t.Context(), "list", vibe.RoomTypeMusic, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(playlist.Items) != tt.wantItems {
+				t.Fatalf("got %d items, want %d", len(playlist.Items), tt.wantItems)
+			}
+		})
+	}
+}

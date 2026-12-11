@@ -295,7 +295,7 @@ func ResolveSoundCloudItemV2(
 func GetYouTubePlaylistV2(
 	fetcher vibe.ProviderPlaylistFetcher,
 	authorizations vibe.PlaylistAuthorizationConsumer,
-	cache vibe.CachedProviderItemsCreator,
+	cache vibe.VerifiedPlaylistItemsCacher,
 	provider string,
 ) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -410,9 +410,15 @@ func GetYouTubePlaylistV2(
 			return
 		}
 
-		err = cache.CacheProviderItems(ctx, provider, playlist.Items)
+		playlist.Items, err = cache.CacheVerifiedPlaylistItems(ctx, provider, playlist.Items)
 		if err != nil {
-			log.Printf("error caching provider playlist item metadata: %v", err)
+			handleError(
+				w,
+				fmt.Errorf("error verifying youtube playlist preview: %w", err),
+				http.StatusInternalServerError,
+				true,
+			)
+			return
 		}
 
 		body, err := json.Marshal(playlist)
@@ -447,7 +453,7 @@ func GetYouTubePlaylistV2(
 func ResolveSoundCloudPlaylistV2(
 	resolver vibe.ProviderPlaylistResolver,
 	authorizations vibe.PlaylistAuthorizationConsumer,
-	cache vibe.CachedProviderItemsCreator,
+	cache vibe.VerifiedPlaylistItemsCacher,
 ) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
@@ -554,7 +560,7 @@ func ResolveSoundCloudPlaylistV2(
 			return
 		}
 
-		err = cache.CacheProviderItems(ctx, vibe.SourceTypeSoundCloud, playlist.Items)
+		playlist.Items, err = cache.CacheVerifiedPlaylistItems(ctx, vibe.SourceTypeSoundCloud, playlist.Items)
 		if err != nil {
 			handleError(
 				w,

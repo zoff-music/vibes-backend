@@ -1,12 +1,18 @@
 package handler
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/gorilla/mux"
 	"github.com/zoff-music/vibes-backend/internalerror"
+	"github.com/zoff-music/vibes-backend/server/internal/helper"
 	"github.com/zoff-music/vibes-backend/vibe"
 )
 
@@ -148,6 +154,73 @@ func TestMetadataDeduplication(t *testing.T) {
 			}
 			if f.providerCalls != tt.calls {
 				t.Fatalf("provider calls=%d want=%d", f.providerCalls, tt.calls)
+			}
+		})
+	}
+}
+
+type playlistImportFixture struct {
+	vibe.PlaylistImportRoomV2Creator
+	metadata  map[vibe.CachedProviderItemKey]vibe.ProviderMetadata
+	staged    []vibe.PlaylistItem
+	published int
+}
+
+func (f *playlistImportFixture) GetRoomV2(context.Context, string, string) (*vibe.RoomV2, error) {
+	return &vibe.RoomV2{ID: "room", RoomType: vibe.RoomTypeMusic, Settings: vibe.RoomSettingsV2{
+		PlaylistImport: true, EnabledSources: []string{vibe.SourceTypeYouTube},
+	}}, nil
+}
+
+func (f *playlistImportFixture) GetCachedProviderItems(context.Context, []vibe.CachedProviderItemKey) (map[vibe.CachedProviderItemKey]vibe.ProviderMetadata, error) {
+	return f.metadata, nil
+}
+
+func (f *playlistImportFixture) CreatePlaylistImportItems(_ context.Context, _ string, items []vibe.PlaylistItem) error {
+	f.staged = items
+	return nil
+}
+
+func (f *playlistImportFixture) CreatePlaylistImport(_ context.Context, _, _, _ string, count int) error {
+	f.published = count
+	return nil
+}
+
+func TestImportPlaylistAvailability(t *testing.T) {
+	tests := []struct {
+		name   string
+		items  []string
+		status int
+		count  int
+	}{
+		{"one item blocked after preview", []string{"blocked", "available", "available"}, http.StatusAccepted, 1},
+		{"verification expired for an item", []string{"available", "expired"}, http.StatusBadRequest, 0},
+		{"all items unavailable", []string{"blocked"}, http.StatusBadRequest, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fixture := &playlistImportFixture{metadata: map[vibe.CachedProviderItemKey]vibe.ProviderMetadata{
+				{Provider: "youtube", ID: "available"}: {Item: vibe.ProviderItem{Source: "youtube", ID: "available", Title: "Verified", CategoryID: vibe.YouTubeMusicCategoryID, DurationSeconds: 90}},
+				{Provider: "youtube", ID: "blocked"}:   {Unavailable: true},
+			}}
+			payload := vibe.AddPlaylistRequestV2{}
+			for _, id := range tt.items {
+				payload.PlaylistItems = append(payload.PlaylistItems, vibe.AddPlaylistItemRequest{SourceType: "youtube", SourceID: id, Duration: 90, Title: "Client title"})
+			}
+			body, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/api/v2/rooms/room/playlists", bytes.NewReader(body))
+			req = mux.SetURLVars(req, map[string]string{"id": "room"})
+			req = req.WithContext(context.WithValue(req.Context(), helper.SessionKey, vibe.SessionPayload{UserID: "user"}))
+			response := httptest.NewRecorder()
+			AddPlaylistV2(fixture, fixture)(response, req)
+			if response.Code != tt.status || len(fixture.staged) != tt.count || fixture.published != tt.count {
+				t.Fatalf("status=%d staged=%d published=%d body=%s", response.Code, len(fixture.staged), fixture.published, response.Body.String())
+			}
+			if tt.count > 0 && (fixture.staged[0].SourceID != "available" || fixture.staged[0].Title != "Verified") {
+				t.Fatalf("unexpected staged item: %+v", fixture.staged[0])
 			}
 		})
 	}

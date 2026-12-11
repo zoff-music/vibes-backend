@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -76,12 +77,32 @@ func TestMetadataCache(t *testing.T) {
 			if cached.IsEmpty() != blocked {
 				t.Fatalf("cached item unavailable=%v, want=%v", cached.IsEmpty(), blocked)
 			}
-			batch, err := c.GetCachedProviderItems(ctx, []vibe.CachedProviderItemKey{{Provider: "youtube", ID: "video"}, {Provider: "youtube", ID: "other"}})
+			videoKey := vibe.CachedProviderItemKey{Provider: "youtube", ID: "video"}
+			otherKey := vibe.CachedProviderItemKey{Provider: "youtube", ID: "other"}
+			missingKey := vibe.CachedProviderItemKey{Provider: "youtube", ID: "missing"}
+			batch, err := c.GetCachedProviderItems(ctx, []vibe.CachedProviderItemKey{videoKey, otherKey, missingKey})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(batch) != 2 || batch[0].IsEmpty() != blocked || batch[1].ID != "other" {
+			if len(batch) != 2 || batch[videoKey].Unavailable != blocked || batch[otherKey].Item.ID != "other" {
 				t.Fatalf("unexpected batch: %+v", batch)
+			}
+			preview, err := c.CacheVerifiedPlaylistItems(ctx, "youtube", []vibe.ProviderItem{
+				{ID: "first", Source: "youtube"}, {ID: "video", Source: "youtube"}, {ID: "other", Source: "youtube"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantIDs := []string{"first", "video", "other"}
+			if blocked {
+				wantIDs = []string{"first", "other"}
+			}
+			var gotIDs []string
+			for _, item := range preview {
+				gotIDs = append(gotIDs, item.ID)
+			}
+			if !slices.Equal(gotIDs, wantIDs) {
+				t.Fatalf("preview IDs = %v, want %v", gotIDs, wantIDs)
 			}
 			next, err := c.GetOrClaimMetadata(ctx, tt.provider, "video", tt.force)
 			if err != nil {
