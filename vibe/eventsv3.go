@@ -43,6 +43,7 @@ func (v RoomEventV3Payload) MarshalJSON() ([]byte, error) {
 type PlaylistItemPositionUpdate struct {
 	PlaylistItem PlaylistItem `json:"playlistItem"`
 	Position     int          `json:"position"`
+	QueueSize    int          `json:"-"`
 }
 
 func (p *PlaylistItemPositionUpdate) IsEmpty() bool {
