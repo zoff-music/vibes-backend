@@ -322,14 +322,7 @@ func AddItemV3(
 			return
 		}
 
-		eventType := vibe.PlaylistItemUpdated
-		var payload []byte
-		if item.IsEmpty() {
-			eventType = vibe.PlaylistItemRemoved
-			payload, err = json.Marshal(vibe.PlaylistItemIDUpdate{ID: result.PlaylistItem.ID})
-		} else {
-			payload, err = json.Marshal(item)
-		}
+		payload, err := json.Marshal(item)
 		if err != nil {
 			handleError(
 				w,
@@ -338,6 +331,23 @@ func AddItemV3(
 				true,
 			)
 			return
+		}
+
+		eventType := vibe.PlaylistItemUpdated
+		if item.IsEmpty() {
+			eventType = vibe.PlaylistItemRemoved
+			payload, err = json.Marshal(vibe.PlaylistItemIDUpdate{
+				ID: result.PlaylistItem.ID,
+			})
+			if err != nil {
+				handleError(
+					w,
+					fmt.Errorf("error marshaling playlist item removal in AddItemV3: %w", err),
+					http.StatusInternalServerError,
+					true,
+				)
+				return
+			}
 		}
 
 		err = events.NotifyRoomUpdateV3(context.WithoutCancel(ctx), roomID, vibe.RoomEventV3{
@@ -722,16 +732,7 @@ func VoteItemV3(
 			return
 		}
 
-		eventType := vibe.PlaylistItemUpdated
-		votedTitle := item.PlaylistItem.Title
-		var payload []byte
-		if item.IsEmpty() {
-			eventType = vibe.PlaylistItemRemoved
-			votedTitle = "playlist item"
-			payload, err = json.Marshal(vibe.PlaylistItemIDUpdate{ID: playlistItemID})
-		} else {
-			payload, err = json.Marshal(item)
-		}
+		payload, err := json.Marshal(item)
 		if err != nil {
 			handleError(
 				w,
@@ -740,6 +741,25 @@ func VoteItemV3(
 				true,
 			)
 			return
+		}
+
+		eventType := vibe.PlaylistItemUpdated
+		votedTitle := item.PlaylistItem.Title
+		if item.IsEmpty() {
+			eventType = vibe.PlaylistItemRemoved
+			votedTitle = "playlist item"
+			payload, err = json.Marshal(vibe.PlaylistItemIDUpdate{
+				ID: playlistItemID,
+			})
+			if err != nil {
+				handleError(
+					w,
+					fmt.Errorf("error marshaling playlist item removal in VoteItemV3: %w", err),
+					http.StatusInternalServerError,
+					true,
+				)
+				return
+			}
 		}
 
 		err = notifier.NotifyRoomUpdateV3(context.WithoutCancel(ctx), roomID, vibe.RoomEventV3{
