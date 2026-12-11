@@ -59,6 +59,8 @@ func (s *Server) setupRoutes() {
 	apiV2.HandleFunc("/rooms/{id}/failures", handler.ReportPlaybackFailureV2(s.DB, s.YouTube, s.Redis)).Methods(http.MethodPost, http.MethodOptions).Name("ReportPlaybackFailureV2")
 	apiV2.HandleFunc("/rooms/{id}/sessions", handler.CreateSessionV2(s.DB, s.Redis)).Methods(http.MethodPost, http.MethodOptions).Name("CreateSessionV2")
 	apiV2.HandleFunc("/rooms/{id}/sessions", handler.DeleteRoomAdminSessionV2(s.DB)).Methods(http.MethodDelete, http.MethodOptions).Name("DeleteRoomAdminSessionV2")
+	apiV1.HandleFunc("/changelogs/{platform}/{version}/reactions", handler.GetChangelogReactions(s.DB)).Methods(http.MethodGet, http.MethodOptions).Name("GetChangelogReactions")
+	apiV1.HandleFunc("/changelogs/{platform}/{version}/reactions", handler.UpdateChangelogReactions(s.DB)).Methods(http.MethodPut, http.MethodOptions).Name("UpdateChangelogReactions")
 	apiV1.HandleFunc("/sessions", handler.GetSessionProfile(s.DB)).Methods(http.MethodGet, http.MethodOptions).Name("GetSessionProfile")
 	apiV1.HandleFunc("/sessions", handler.UpdateSessionProfile(s.DB, s.Redis)).Methods(http.MethodPatch, http.MethodOptions).Name("UpdateSessionProfile")
 
@@ -174,6 +176,8 @@ func (s *Server) addRateLimitMiddleware(routers ...*mux.Router) {
 			// the middleware retains its separate IP cap at ten times each limit.
 			"RoomExists":                  {Rate: time.Minute, Limit: 3000},
 			"ResolveRoom":                 {Rate: time.Minute, Limit: 3000},
+			"GetChangelogReactions":       {Rate: time.Minute, Limit: 120},
+			"UpdateChangelogReactions":    {Rate: time.Minute, Limit: 30},
 			"GetSessionProfile":           {Rate: time.Minute, Limit: 3000},
 			"UpdateSessionProfile":        {Rate: time.Minute, Limit: 600},
 			"DeleteRoomAdminSessionV2":    {Rate: time.Minute, Limit: 600},
