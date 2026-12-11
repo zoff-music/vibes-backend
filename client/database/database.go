@@ -89,11 +89,12 @@ type Client struct {
 	ClearRoomAdminStatement    *sql.Stmt
 
 	// Session statements
-	GetSessionRoomsStatement           *sql.Stmt
-	GetChangelogReactionsStatement     *sql.Stmt
-	SetChangelogReactionStatement      *sql.Stmt
-	GetOrCreateSessionProfileStatement *sql.Stmt
-	UpdateSessionProfileStatement      *sql.Stmt
+	GetSessionRoomsStatement               *sql.Stmt
+	GetChangelogReactionsStatement         *sql.Stmt
+	SearchAdminChangelogReactionsStatement *sql.Stmt
+	SetChangelogReactionStatement          *sql.Stmt
+	GetOrCreateSessionProfileStatement     *sql.Stmt
+	UpdateSessionProfileStatement          *sql.Stmt
 
 	// Skip vote statements
 	GetSkipVotesStatement *sql.Stmt
@@ -309,6 +310,7 @@ func (c *Client) Init(ctx context.Context, cfg *config.Config) error {
 		// Session statements
 		c.prepareGetSessionRoomsStmt,
 		c.prepareGetChangelogReactionsStmt,
+		c.prepareSearchAdminChangelogReactionsStmt,
 		c.prepareSetChangelogReactionStmt,
 		c.prepareGetOrCreateSessionProfileStmt,
 		c.prepareUpdateSessionProfileStmt,
@@ -422,6 +424,7 @@ func (c *Client) Close() error {
 		c.ClearRoomAdminStatement,
 		c.GetSessionRoomsStatement,
 		c.GetChangelogReactionsStatement,
+		c.SearchAdminChangelogReactionsStatement,
 		c.SetChangelogReactionStatement,
 		c.GetOrCreateSessionProfileStatement,
 		c.UpdateSessionProfileStatement,

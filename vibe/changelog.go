@@ -5,13 +5,22 @@ import (
 	"strings"
 )
 
+type ChangelogPlatform string
+
+const ChangelogDesktop ChangelogPlatform = "desktop"
+const ChangelogMobile ChangelogPlatform = "mobile"
+
+func (p ChangelogPlatform) Valid() bool {
+	return p == ChangelogDesktop || p == ChangelogMobile
+}
+
 type ChangelogRelease struct {
-	Platform string
+	Platform ChangelogPlatform
 	Version  string
 }
 
 func (r ChangelogRelease) Valid() bool {
-	if (r.Platform != "desktop" && r.Platform != "mobile") || len(r.Version) > 32 {
+	if !r.Platform.Valid() || len(r.Version) > 32 {
 		return false
 	}
 	parts := strings.Split(r.Version, ".")

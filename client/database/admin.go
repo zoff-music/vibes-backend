@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -1241,3 +1242,54 @@ func (r *adminSearchUsageRow) toAdminSearchUsagePoint() (*vibe.AdminSearchUsageP
 const adminRoomsMaximumRow = 2147483647
 
 const adminUsernameConstraint = "admin_users_username_key"
+
+func (c *Client) prepareSearchAdminChangelogReactionsStmt() error {
+	stmt, err := c.DB.Prepare(`
+		WITH emoji_counts_q AS (
+			SELECT a.platform, a.version, a.emoji, COUNT(*) AS reactions
+			FROM changelog_reactions a
+			WHERE ($1 = '' OR a.platform = $1) AND strpos(a.version, $2) > 0
+			GROUP BY a.platform, a.version, a.emoji
+		), releases_q AS (
+			SELECT a.platform, a.version, SUM(a.reactions)::bigint AS total,
+				jsonb_object_agg(a.emoji, a.reactions) AS counts
+			FROM emoji_counts_q a
+			GROUP BY a.platform, a.version
+		)
+		SELECT COUNT(*), to_json(ARRAY(
+			SELECT to_jsonb(a) FROM releases_q a
+			ORDER BY a.platform, string_to_array(a.version, '.')::numeric[] DESC
+			LIMIT $3 OFFSET $4
+		))
+		FROM releases_q
+	`)
+	if err != nil {
+		return fmt.Errorf("error preparing SearchAdminChangelogReactionsStatement: %w", err)
+	}
+	c.SearchAdminChangelogReactionsStatement = stmt
+	return nil
+}
+
+func (c *Client) SearchAdminChangelogReactions(ctx context.Context, search vibe.AdminChangelogReactionSearch) (*vibe.AdminChangelogReactionResult, error) {
+	span, ctx := tracing.StartSpanFromContext(ctx, "SearchAdminChangelogReactions")
+	defer span.End()
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	result := vibe.AdminChangelogReactionResult{From: search.From, To: search.From}
+	row := c.SearchAdminChangelogReactionsStatement.QueryRowContext(cctx, search.Platform, search.Query, search.To-search.From+1, search.From)
+	var releases []byte
+	err := row.Scan(&result.Total, &releases)
+	if err != nil {
+		return nil, fmt.Errorf("error searching admin changelog reactions: %w", err)
+	}
+	err = json.Unmarshal(releases, &result.Releases)
+	if err != nil {
+		return nil, fmt.Errorf("error decoding admin changelog reactions: %w", err)
+	}
+	result.Count = len(result.Releases)
+	if result.Count > 0 {
+		result.To = result.From + result.Count - 1
+	}
+	return &result, nil
+}

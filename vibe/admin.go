@@ -230,3 +230,29 @@ const AdminUsernameMaximumLength = 64
 const AdminPasswordMinimumLength = 16
 
 const AdminPasswordMaximumLength = 128
+
+type AdminChangelogReactionSearch struct {
+	Platform ChangelogPlatform
+	Query    string
+	From     int
+	To       int
+}
+
+type AdminChangelogReactionSummary struct {
+	Platform ChangelogPlatform `json:"platform"`
+	Version  string            `json:"version"`
+	Counts   map[string]int64  `json:"counts"`
+	Total    int64             `json:"total"`
+}
+
+type AdminChangelogReactionResult struct {
+	Releases []AdminChangelogReactionSummary `json:"releases"`
+	From     int                             `json:"from"`
+	To       int                             `json:"to"`
+	Count    int                             `json:"count"`
+	Total    int                             `json:"total"`
+}
+
+type AdminChangelogReactionSearcher interface {
+	SearchAdminChangelogReactions(ctx context.Context, search AdminChangelogReactionSearch) (*AdminChangelogReactionResult, error)
+}
