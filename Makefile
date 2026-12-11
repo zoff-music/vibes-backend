@@ -26,7 +26,7 @@ install:
 	go mod download
 
 ## update: updates Go dependencies
-update:
+update: docs
 	GOFLAGS=-mod=mod go get -u ./...
 	go mod tidy
 	go mod vendor
