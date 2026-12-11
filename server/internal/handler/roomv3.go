@@ -311,80 +311,45 @@ func AddItemV3(
 			return
 		}
 
-		playlistItems, err := db.GetPlaylistItems(ctx, roomID)
+		item, err := db.GetPlaylistItemPosition(ctx, roomID, result.PlaylistItem.ID)
 		if err != nil {
 			handleError(
 				w,
-				fmt.Errorf("error fetching playlist items: %w", err),
+				fmt.Errorf("error fetching playlist item position in AddItemV3: %w", err),
 				http.StatusInternalServerError,
 				true,
 			)
 			return
 		}
 
-		playlistItemsPayload, err := json.Marshal(playlistItems)
+		eventType := vibe.PlaylistItemUpdated
+		var payload []byte
+		if item.IsEmpty() {
+			eventType = vibe.PlaylistItemRemoved
+			payload, err = json.Marshal(vibe.PlaylistItemIDUpdate{ID: result.PlaylistItem.ID})
+		} else {
+			payload, err = json.Marshal(item)
+		}
 		if err != nil {
 			handleError(
 				w,
-				fmt.Errorf("error marshaling playlist items payload in add playlist item: %w", err),
+				fmt.Errorf("error marshaling playlist item event in AddItemV3: %w", err),
 				http.StatusInternalServerError,
 				true,
 			)
 			return
-		}
-
-		var compactEvent *vibe.RoomEventV3Payload
-		if result.Outcome == vibe.AddPlaylistItemOutcomeAdded || result.Outcome == vibe.AddPlaylistItemOutcomeDuplicateVoted {
-			for position, playlistItem := range playlistItems {
-				if playlistItem.ID != result.PlaylistItem.ID {
-					continue
-				}
-
-				compactPayload, marshalErr := json.Marshal(vibe.PlaylistItemPositionUpdate{
-					PlaylistItem: playlistItem,
-					Position:     position,
-				})
-				if marshalErr != nil {
-					handleError(
-						w,
-						fmt.Errorf("error marshaling compact positioned playlist item event in add playlist item: %w", marshalErr),
-						http.StatusInternalServerError,
-						true,
-					)
-					return
-				}
-
-				compactEvent = &vibe.RoomEventV3Payload{Type: vibe.PlaylistItemUpdated, Payload: compactPayload}
-				break
-			}
-
-			if compactEvent == nil {
-				compactPayload, marshalErr := json.Marshal(vibe.PlaylistItemIDUpdate{ID: result.PlaylistItem.ID})
-				if marshalErr != nil {
-					handleError(
-						w,
-						fmt.Errorf("error marshaling compact playlist item removal fallback in add playlist item: %w", marshalErr),
-						http.StatusInternalServerError,
-						true,
-					)
-					return
-				}
-
-				compactEvent = &vibe.RoomEventV3Payload{Type: vibe.PlaylistItemRemoved, Payload: compactPayload}
-			}
 		}
 
 		err = events.NotifyRoomUpdateV3(context.WithoutCancel(ctx), roomID, vibe.RoomEventV3{
-			Type:    vibe.PlaylistItemsUpdate,
-			Payload: playlistItemsPayload,
+			Type:    eventType,
+			Payload: payload,
 			Origin:  session.EventOrigin,
-			Compact: compactEvent,
 		})
 		if err != nil {
 			log.Printf("failed to notify room: %v", err)
 		}
 
-		if result.Outcome == vibe.AddPlaylistItemOutcomeAdded && len(playlistItems) == 1 {
+		if result.Outcome == vibe.AddPlaylistItemOutcomeAdded && item.QueueSize == 1 {
 			playbackState := &vibe.PlaybackStateV2{
 				RoomID:              roomID,
 				CurrentPlaylistItem: &result.PlaylistItem,
@@ -746,74 +711,41 @@ func VoteItemV3(
 			return
 		}
 
-		playlistItems, err := db.GetPlaylistItems(ctx, roomID)
+		item, err := db.GetPlaylistItemPosition(ctx, roomID, playlistItemID)
 		if err != nil {
 			handleError(
 				w,
-				fmt.Errorf("error fetch playlist items in vote playlist item: %w", err),
+				fmt.Errorf("error fetching playlist item position in VoteItemV3: %w", err),
 				http.StatusInternalServerError,
 				true,
 			)
 			return
 		}
 
-		playlistItemsPayload, err := json.Marshal(playlistItems)
+		eventType := vibe.PlaylistItemUpdated
+		votedTitle := item.PlaylistItem.Title
+		var payload []byte
+		if item.IsEmpty() {
+			eventType = vibe.PlaylistItemRemoved
+			votedTitle = "playlist item"
+			payload, err = json.Marshal(vibe.PlaylistItemIDUpdate{ID: playlistItemID})
+		} else {
+			payload, err = json.Marshal(item)
+		}
 		if err != nil {
 			handleError(
 				w,
-				fmt.Errorf("error marshaling playlist items payload: %w", err),
+				fmt.Errorf("error marshaling playlist item event in VoteItemV3: %w", err),
 				http.StatusInternalServerError,
 				true,
 			)
 			return
-		}
-
-		var compactEvent *vibe.RoomEventV3Payload
-		votedTitle := "playlist item"
-		for position, playlistItem := range playlistItems {
-			if playlistItem.ID != playlistItemID {
-				continue
-			}
-
-			compactPayload, marshalErr := json.Marshal(vibe.PlaylistItemPositionUpdate{
-				PlaylistItem: playlistItem,
-				Position:     position,
-			})
-			if marshalErr != nil {
-				handleError(
-					w,
-					fmt.Errorf("error marshaling compact vote playlist item event: %w", marshalErr),
-					http.StatusInternalServerError,
-					true,
-				)
-				return
-			}
-
-			compactEvent = &vibe.RoomEventV3Payload{Type: vibe.PlaylistItemUpdated, Payload: compactPayload}
-			votedTitle = playlistItem.Title
-			break
-		}
-
-		if compactEvent == nil {
-			compactPayload, marshalErr := json.Marshal(vibe.PlaylistItemIDUpdate{ID: playlistItemID})
-			if marshalErr != nil {
-				handleError(
-					w,
-					fmt.Errorf("error marshaling compact vote playlist item removal fallback: %w", marshalErr),
-					http.StatusInternalServerError,
-					true,
-				)
-				return
-			}
-
-			compactEvent = &vibe.RoomEventV3Payload{Type: vibe.PlaylistItemRemoved, Payload: compactPayload}
 		}
 
 		err = notifier.NotifyRoomUpdateV3(context.WithoutCancel(ctx), roomID, vibe.RoomEventV3{
-			Type:    vibe.PlaylistItemsUpdate,
-			Payload: playlistItemsPayload,
+			Type:    eventType,
+			Payload: payload,
 			Origin:  session.EventOrigin,
-			Compact: compactEvent,
 		})
 		if err != nil {
 			log.Printf("failed to notify room in vote playlist item: %v", err)

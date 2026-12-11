@@ -876,6 +876,10 @@ func (c *Client) prepareGetPlaylistItemPositionStmt() error {
 			FROM playlist_item_votes a
 			WHERE a.room_id = $1
 			GROUP BY a.playlist_item_id
+		), queue_size_q AS (
+			SELECT COALESCE(SUM(a.item_count), 0) AS item_count
+			FROM room_playlist_item_counts a
+			WHERE a.room_id = $1 AND a.source_type = ANY($3::TEXT[])
 		)
 		SELECT
 			a.id, a.room_id, a.source_type, a.source_id, a.provider_url, a.playback_restriction,
@@ -883,8 +887,7 @@ func (c *Client) prepareGetPlaylistItemPositionStmt() error {
 			COALESCE(b.name, a.added_by_nickname) AS added_by_nickname, a.added_at,
 			COALESCE(c.vote_count, 0) AS vote_count,
 			CASE WHEN c.vote_count IS NULL THEN
-				(SELECT SUM(d.item_count) FROM room_playlist_item_counts d
-				 WHERE d.room_id = $1 AND d.source_type = ANY($3::TEXT[])) - 1 -
+				(SELECT item_count FROM queue_size_q) - 1 -
 				(SELECT COUNT(*) FROM playlist_items d
 				 WHERE d.room_id = $1 AND d.source_type = ANY($3::TEXT[])
 				 AND ((d.added_at, d.id) > (a.added_at, a.id) OR
@@ -899,7 +902,7 @@ func (c *Client) prepareGetPlaylistItemPositionStmt() error {
 					e.added_at IS NULL, COALESCE(e.added_at, 'infinity'), e.id)
 				  < (-c.vote_count, c.last_vote_at IS NULL, COALESCE(c.last_vote_at, 'infinity'),
 					a.added_at IS NULL, COALESCE(a.added_at, 'infinity'), a.id)
-			) END AS position
+			) END AS position, (SELECT item_count FROM queue_size_q)
 		FROM playlist_items a
 		LEFT JOIN sessions b ON b.id = a.added_by
 		LEFT JOIN votes_q c ON c.playlist_item_id = a.id
@@ -949,12 +952,14 @@ func (c *Client) GetPlaylistItemPosition(
 	return &vibe.PlaylistItemPositionUpdate{
 		PlaylistItem: *item,
 		Position:     result.Position,
+		QueueSize:    result.QueueSize,
 	}, nil
 }
 
 type playlistItemPositionRow struct {
-	Item     playlistItemRow
-	Position int
+	Item      playlistItemRow
+	Position  int
+	QueueSize int
 }
 
 func (r *playlistItemPositionRow) scan(row *sql.Row) error {
@@ -974,6 +979,7 @@ func (r *playlistItemPositionRow) scan(row *sql.Row) error {
 		&r.Item.AddedAt,
 		&r.Item.VoteCount,
 		&r.Position,
+		&r.QueueSize,
 	)
 	if err != nil {
 		return fmt.Errorf("error scanning playlist item position row: %w", err)
@@ -1012,7 +1018,7 @@ func (c *Client) prepareGetPlaylistItemsStmt() error {
 		AND a.source_type = ANY($2::TEXT[])
 		AND NOT (a.source_type = 'youtube' AND a.duration <= 0)
 		GROUP BY a.id, c.name
-		ORDER BY vote_count DESC, MAX(b.created_at) ASC, a.added_at ASC
+		ORDER BY vote_count DESC, MAX(b.created_at) ASC, a.added_at ASC, a.id ASC
 	`)
 	if err != nil {
 		return fmt.Errorf("error preparing GetPlaylistItemsStatement: %w", err)

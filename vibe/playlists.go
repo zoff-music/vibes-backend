@@ -227,7 +227,7 @@ type PlaylistItemVoter interface {
 type PlaylistItemQueueAdder interface {
 	SessionProfileFetcherCreator
 	PlaylistItemAdder
-	PlaylistItemsFetcher
+	PlaylistItemPositionFetcher
 	RoomV2Fetcher
 	PlaybackV2Controller
 }
@@ -244,7 +244,7 @@ type PlaylistItemQueueVoter interface {
 	SessionProfileFetcherCreator
 	RoomV2Fetcher
 	PlaylistItemVoter
-	PlaylistItemsFetcher
+	PlaylistItemPositionFetcher
 }
 
 type ProviderPlaylist struct {

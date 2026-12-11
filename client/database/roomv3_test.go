@@ -87,6 +87,9 @@ func TestGetItemsV3RankedPages(t *testing.T) {
 						t.Fatal(err)
 					}
 					want := result.From + len(ids) - 2
+					if position.QueueSize != result.Total {
+						t.Fatalf("queue size = %d, want %d", position.QueueSize, result.Total)
+					}
 					if position.Position != want || position.PlaylistItem.VoteCount != item.VoteCount {
 						t.Fatalf("got position %d and %d votes for %s, want %d and %d", position.Position, position.PlaylistItem.VoteCount, item.ID, want, item.VoteCount)
 					}
