@@ -1190,6 +1190,9 @@ func RoomEventsV3(
 
 			playback, err := state.GetPlaybackStateV2(ctx, roomID)
 			if err != nil {
+				if ctx.Err() == context.Canceled && errors.Is(err, context.Canceled) {
+					return
+				}
 				log.Printf("error fetching playback snapshot in RoomEventsV3: %v", err)
 				return
 			}
