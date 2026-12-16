@@ -14,11 +14,19 @@ import (
 	"github.com/zoff-music/vibes-backend/config"
 	"github.com/zoff-music/vibes-backend/monitoring/tracing"
 	"github.com/zoff-music/vibes-backend/vibe"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 type Client struct {
 	Endpoint   string
 	HTTPClient client.HTTPClient
+}
+
+// Plausible CE 3.2.1 reads i || interactive. An explicit false in the
+// tracker's compact field alone therefore falls back to the default true.
+type eventRequest struct {
+	vibe.AnalyticsEvent
+	InteractiveLong *bool `json:"interactive,omitempty"`
 }
 
 func (c *Client) Init(ctx context.Context, cfg *config.Config) error {
@@ -45,7 +53,7 @@ func (c *Client) Init(ctx context.Context, cfg *config.Config) error {
 func (c *Client) CreateAnalyticsEvent(ctx context.Context, event vibe.AnalyticsEvent, visitor vibe.AnalyticsVisitor) (*vibe.AnalyticsResult, error) {
 	span, ctx := tracing.StartSpanFromContext(ctx, "CreateAnalyticsEvent")
 	defer span.End()
-	body, err := json.Marshal(event)
+	body, err := json.Marshal(eventRequest{AnalyticsEvent: event, InteractiveLong: event.Interactive})
 	if err != nil {
 		return nil, fmt.Errorf("error marshaling analytics event: %w", err)
 	}
@@ -71,5 +79,12 @@ func (c *Client) CreateAnalyticsEvent(ctx context.Context, event vibe.AnalyticsE
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return nil, fmt.Errorf("error forwarding analytics event: upstream status %d", response.StatusCode)
 	}
-	return &vibe.AnalyticsResult{Dropped: response.Header.Get("X-Plausible-Dropped") == "1"}, nil
+	// A filtered event also returns 202. Keep the outcome visible without
+	// recording the visitor, URL or custom property values in traces.
+	dropped := response.Header.Get("X-Plausible-Dropped") == "1"
+	span.SetAttributes(
+		attribute.Bool("plausible.dropped", dropped),
+		attribute.Bool("plausible.has_surface", event.HasSurface()),
+	)
+	return &vibe.AnalyticsResult{Dropped: dropped}, nil
 }

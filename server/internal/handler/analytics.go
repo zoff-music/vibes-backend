@@ -32,6 +32,9 @@ func CreateActivities(analytics vibe.AnalyticsEventCreator, domain string) http.
 		if err == nil {
 			err = event.Validate(domain)
 		}
+		if err == nil {
+			err = event.FillBrowserProperties()
+		}
 		if err != nil {
 			handleError(
 				w,
