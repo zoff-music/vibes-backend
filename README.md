@@ -83,7 +83,23 @@ rules.
 | `RATE_LIMIT_ENABLED` | Enables general route-policy rate limiting; defaults to false. Admin sign-in is always rate-limited, including internal requests |
 | `ROOM_EVENT_REPLAY_MAX_EVENTS`, `ROOM_EVENT_REPLAY_MAX_AGE` | Replay bounds; defaults 100 events and 15m. Older cursors receive a fresh snapshot. |
 | `CORS_ALLOWED_ORIGINS` | Allowed browser origins |
+| `PLAUSIBLE_ENDPOINT`, `PLAUSIBLE_DOMAIN` | HTTPS collector URL and site domain accepted by the first-party analytics proxy |
 | `OTEL_*` | Telemetry endpoint, service identity, sampling, and export timing |
+
+### Analytics
+
+`POST /api/v1/activities` forwards the visitor IP and user agent to Plausible
+without forwarding application credentials. The proxy preserves explicit
+`surface` values. For older browser tracker payloads with a script version
+and no surface, it labels admin routes as `admin` and other pages as `web`.
+An unversioned event without a surface stays unattributed because several
+clients use the same room URL. This only affects newly ingested events.
+
+Plausible can return HTTP 202 for filtered events. Check the response for
+`X-Plausible-Dropped: 1` or inspect `plausible.dropped` and
+`plausible.has_surface` on the `CreateAnalyticsEvent` span. The proxy forwards
+both `i` and `interactive` when specified so Plausible CE 3.2.1 honors
+non-interactive `Playback` events.
 
 ### Checks and Builds
 

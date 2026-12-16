@@ -1,0 +1,132 @@
+package handler
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"testing"
+
+	"github.com/zoff-music/vibes-backend/vibe"
+)
+
+type analyticsRecorder struct {
+	event   vibe.AnalyticsEvent
+	visitor vibe.AnalyticsVisitor
+	dropped bool
+}
+
+func (a *analyticsRecorder) CreateAnalyticsEvent(_ context.Context, event vibe.AnalyticsEvent, visitor vibe.AnalyticsVisitor) (*vibe.AnalyticsResult, error) {
+	a.event = event
+	a.visitor = visitor
+	return &vibe.AnalyticsResult{Dropped: a.dropped}, nil
+}
+
+type analyticsRequestCase struct {
+	name         string
+	path         string
+	eventName    string
+	version      int
+	properties   map[string]string
+	wantSurface  string
+	wantPlatform string
+	optOut       string
+	dropped      bool
+	status       int
+}
+
+type trackerPayload struct {
+	Name        string            `json:"n"`
+	URL         string            `json:"u"`
+	Domain      string            `json:"d"`
+	Version     int               `json:"v,omitempty"`
+	Interactive *bool             `json:"i,omitempty"`
+	Properties  map[string]string `json:"p,omitempty"`
+}
+
+func TestCreateActivities(t *testing.T) {
+	tests := []analyticsRequestCase{
+		{name: "old browser tab", path: "/music", version: 37, wantSurface: "web", wantPlatform: "browser", status: 202},
+		{name: "blank surface", path: "/music", version: 37, properties: map[string]string{"surface": " ", "app_platform": "browser"}, wantSurface: "web", wantPlatform: "browser", status: 202},
+		{name: "old desktop retains surface", path: "/music", version: 37, properties: map[string]string{"surface": "desktop"}, wantSurface: "desktop", status: 202},
+		{name: "other platform is not web", path: "/music", version: 37, properties: map[string]string{"app_platform": "tauri"}, wantPlatform: "tauri", status: 202},
+		{name: "old admin tab", path: "/admin/rooms", version: 37, wantSurface: "admin", wantPlatform: "browser", status: 202},
+		{name: "admin prefix in room name", path: "/administrator", version: 37, wantSurface: "web", wantPlatform: "browser", status: 202},
+		{name: "old outbound event", path: "/admin?tab=users", eventName: "Outbound Link: Click", version: 37, properties: map[string]string{"url": "https://example.org"}, wantSurface: "admin", wantPlatform: "browser", status: 202},
+		{name: "desktop playback", path: "/music", eventName: "Playback", version: 37, properties: map[string]string{"surface": "desktop", "app_platform": "tauri"}, wantSurface: "desktop", wantPlatform: "tauri", status: 202},
+		{name: "native pageview", path: "/music", properties: map[string]string{"surface": "mobile", "app_platform": "ios"}, wantSurface: "mobile", wantPlatform: "ios", status: 202},
+		{name: "unrecognized client stays unattributed", path: "/music", status: 202},
+		{name: "filtered upstream", path: "/music", version: 37, wantSurface: "web", wantPlatform: "browser", dropped: true, status: 202},
+		{name: "wrong origin", path: ".example.org/music", version: 37, status: 400},
+		{name: "do not track", optOut: "DNT", status: 204},
+		{name: "global privacy control", optOut: "Sec-GPC", status: 204},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			event := trackerPayload{Name: "pageview", URL: "https://zoff.me" + tt.path, Domain: "zoff.me", Version: tt.version, Properties: tt.properties}
+			if tt.eventName != "" {
+				event.Name = tt.eventName
+			}
+			if event.Name == "Playback" {
+				nonInteractive := false
+				event.Interactive = &nonInteractive
+			}
+			body, err := json.Marshal(event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequest(http.MethodPost, "/api/v1/activities", bytes.NewReader(body))
+			request.Header.Set("Content-Type", "text/plain")
+			request.Header.Set("User-Agent", "test browser")
+			request.Header.Set("X-Forwarded-For", "192.0.2.5, 2001:db8::1")
+			request.Header.Set("X-Plausible-IP", "192.0.2.6")
+			if tt.optOut != "" {
+				request.Header.Set(tt.optOut, "1")
+			}
+			recorder := analyticsRecorder{dropped: tt.dropped}
+			response := httptest.NewRecorder()
+			CreateActivities(&recorder, "zoff.me").ServeHTTP(response, request)
+			if response.Code != tt.status || response.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("status %d, headers %v, want status %d and no-store", response.Code, response.Header(), tt.status)
+			}
+			if tt.status != http.StatusAccepted {
+				if recorder.event.Name != "" {
+					t.Fatal("unexpected forwarded event")
+				}
+				return
+			}
+			if recorder.visitor.IP != "2001:db8::1" || recorder.visitor.UserAgent != "test browser" {
+				t.Fatalf("unexpected visitor: %+v", recorder.visitor)
+			}
+			if (response.Header().Get("X-Plausible-Dropped") == "1") != tt.dropped {
+				t.Fatal("incorrect drop status")
+			}
+			if recorder.event.Name != event.Name || recorder.event.URL != event.URL || !reflect.DeepEqual(recorder.event.Interactive, event.Interactive) {
+				t.Fatalf("unexpected event: %+v", recorder.event)
+			}
+			want := make(map[string]string)
+			maps.Copy(want, tt.properties)
+			if tt.wantSurface != "" {
+				want["surface"] = tt.wantSurface
+			}
+			if tt.wantPlatform != "" {
+				want["app_platform"] = tt.wantPlatform
+			}
+			got := make(map[string]string)
+			for key, raw := range recorder.event.Properties {
+				var value string
+				err = json.Unmarshal(raw, &value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got[key] = value
+			}
+			if !maps.Equal(got, want) || recorder.event.HasSurface() != (tt.wantSurface != "") {
+				t.Errorf("properties %v, want %v", got, want)
+			}
+		})
+	}
+}
