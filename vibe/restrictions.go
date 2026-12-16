@@ -52,6 +52,14 @@ type ModerationUpdater interface {
 	ModerateRoom(ctx context.Context, roomID, actorID string, req ModerationRequest) (bool, error)
 	GetRoomPresence(ctx context.Context, roomID string, activeWithin time.Duration) (*RoomPresence, error)
 }
+type ModerationLog struct {
+	Entries []ModerationEntry `json:"entries"`
+	From    int               `json:"from"`
+	To      int               `json:"to"`
+	Total   int               `json:"total"`
+	Count   int               `json:"count"`
+}
+
 type ModerationLister interface {
-	ListModeration(ctx context.Context) ([]ModerationEntry, error)
+	ListModeration(ctx context.Context, from, to int) (*ModerationLog, error)
 }

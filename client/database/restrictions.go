@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -22,16 +23,23 @@ func (c *Client) prepareModerateRoomStmt() error {
 				NOW(), CASE WHEN $4 = 'ban' THEN NOW() END
 			FROM room_q b
 			JOIN room_users c ON c.room_id = b.id AND c.id = $2
+			LEFT JOIN room_users d ON d.room_id = b.id AND d.id = $3
+			LEFT JOIN room_restrictions e ON e.room_id = b.id AND e.user_id = $3
+			LEFT JOIN sessions f ON f.id = $3
+			LEFT JOIN admin_users g ON g.id = f.moderator_id AND g.session_version = f.moderator_version
+				AND f.moderator_expires_at > (NOW() AT TIME ZONE 'UTC')
+				AND f.moderator_session_id <> ''
 			WHERE c.is_admin AND c.admin_password_hash = b.admin_password_hash
 			AND b.admin_password_hash <> '' AND $2 <> $3
+			AND room_can_participate(b.id, c.id)
 			AND (
-				EXISTS (SELECT 1 FROM sessions d WHERE d.id = $3)
-				OR EXISTS (SELECT 1 FROM room_users d WHERE d.id = $3 AND d.room_id = b.id)
-				OR EXISTS (SELECT 1 FROM room_restrictions d WHERE d.user_id = $3 AND d.room_id = b.id)
+				($4 = 'unban' AND e.action = 'ban')
+				OR ($4 IN ('ban', 'timeout')
+					AND (d.id IS NOT NULL OR e.user_id IS NOT NULL)
+					AND d.is_cast_receiver IS NOT TRUE
+					AND (d.is_admin AND d.admin_password_hash = b.admin_password_hash) IS NOT TRUE
+					AND g.id IS NULL)
 			)
-			AND ($4 <> 'unban' OR EXISTS (
-				SELECT 1 FROM room_restrictions d WHERE d.room_id = b.id AND d.user_id = $3 AND d.action = 'ban'
-			))
 			ON CONFLICT (room_id, user_id) DO UPDATE SET
 				action = EXCLUDED.action,
 				expires_at = EXCLUDED.expires_at,
@@ -151,14 +159,23 @@ func (c *Client) ListRoomRestrictions(ctx context.Context, roomID string) ([]vib
 
 func (c *Client) prepareListModerationStmt() error {
 	stmt, err := c.DB.Prepare(`
-		SELECT a.id, a.room_id, a.actor_id, a.user_id, a.action,
-			FLOOR(EXTRACT(EPOCH FROM a.created_at) * 1000)::BIGINT,
-			COALESCE(b.name, a.room_id), COALESCE(c.name, a.actor_id), COALESCE(d.name, a.user_id)
-		FROM room_moderation_log a
-		LEFT JOIN rooms b ON b.id = a.room_id
-		LEFT JOIN sessions c ON c.id = a.actor_id
-		LEFT JOIN sessions d ON d.id = a.user_id
-		ORDER BY a.id DESC LIMIT 200
+		WITH numbered_q AS (
+			SELECT a.*, ROW_NUMBER() OVER (ORDER BY a.id DESC) AS row_number
+			FROM room_moderation_log a
+		), page_q AS (
+			SELECT a.id, a.room_id AS "roomId", a.actor_id AS "actorId", a.user_id AS "userId", a.action,
+				FLOOR(EXTRACT(EPOCH FROM a.created_at) * 1000)::BIGINT AS "createdAt",
+				COALESCE(b.name, a.room_id) AS "roomName",
+				COALESCE(NULLIF(c.name, ''), 'Room admin') AS "actorName",
+				COALESCE(NULLIF(d.name, ''), 'Listener') AS name
+			FROM numbered_q a
+			LEFT JOIN rooms b ON b.id = a.room_id
+			LEFT JOIN sessions c ON c.id = a.actor_id
+			LEFT JOIN sessions d ON d.id = a.user_id
+			WHERE a.row_number BETWEEN $1 AND $2
+		)
+		SELECT (SELECT COUNT(*) FROM room_moderation_log),
+			to_json(ARRAY(SELECT a FROM page_q a ORDER BY a.id DESC))
 	`)
 	if err != nil {
 		return fmt.Errorf("error preparing ListModeration: %w", err)
@@ -167,28 +184,25 @@ func (c *Client) prepareListModerationStmt() error {
 	return nil
 }
 
-func (c *Client) ListModeration(ctx context.Context) ([]vibe.ModerationEntry, error) {
+func (c *Client) ListModeration(ctx context.Context, from, to int) (*vibe.ModerationLog, error) {
 	span, ctx := tracing.StartSpanFromContext(ctx, "ListModeration")
 	defer span.End()
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	rows, err := c.ListModerationStatement.QueryContext(cctx)
+	result := vibe.ModerationLog{From: from, To: from}
+	row := c.ListModerationStatement.QueryRowContext(cctx, from+1, to+1)
+	var entries []byte
+	err := row.Scan(&result.Total, &entries)
 	if err != nil {
 		return nil, fmt.Errorf("error querying ListModeration: %w", err)
 	}
-	defer rows.Close()
-	items := make([]vibe.ModerationEntry, 0)
-	for rows.Next() {
-		var item vibe.ModerationEntry
-		err = rows.Scan(&item.ID, &item.RoomID, &item.ActorID, &item.UserID, &item.Action, &item.CreatedAt, &item.RoomName, &item.ActorName, &item.Name)
-		if err != nil {
-			return nil, fmt.Errorf("error scanning ListModeration: %w", err)
-		}
-		items = append(items, item)
-	}
-	err = rows.Err()
+	err = json.Unmarshal(entries, &result.Entries)
 	if err != nil {
-		return nil, fmt.Errorf("error reading ListModeration: %w", err)
+		return nil, fmt.Errorf("error decoding ListModeration: %w", err)
 	}
-	return items, nil
+	result.Count = len(result.Entries)
+	if result.Count > 0 {
+		result.To = from + result.Count - 1
+	}
+	return &result, nil
 }

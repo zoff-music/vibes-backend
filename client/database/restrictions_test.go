@@ -16,13 +16,25 @@ func TestRoomParticipation(t *testing.T) {
 	if url == "" {
 		t.Skip("VIBES_TEST_DATABASE_URL is required for Postgres integration tests")
 	}
-	tests := []struct {
-		name, action   string
-		admin, blocked bool
-	}{
+	type participationTest struct {
+		name, action, setup      string
+		admin, blocked, unbanned bool
+		target                   string
+	}
+	tests := []participationTest{
 		{name: "timeout", action: "timeout", admin: true, blocked: true},
 		{name: "ban", action: "ban", admin: true, blocked: true},
 		{name: "listener cannot moderate", action: "ban", admin: false},
+		{name: "stale password", action: "timeout", admin: true, setup: "UPDATE room_users SET admin_password_hash='old' WHERE id='actor'"},
+		{name: "different room admin", action: "ban", admin: true, setup: "UPDATE room_users SET room_id='other' WHERE id='actor'"},
+		{name: "session outside room", action: "timeout", admin: true, setup: "UPDATE room_users SET room_id='other' WHERE id='listener'"},
+		{name: "protected admin", action: "ban", admin: true, setup: "UPDATE room_users SET is_admin=true, admin_password_hash='hash' WHERE id='listener'"},
+		{name: "moderator", action: "timeout", admin: true, setup: "INSERT INTO admin_users VALUES ('mod',1); UPDATE sessions SET moderator_id='mod', moderator_version=1, moderator_session_id='active', moderator_expires_at=NOW() + INTERVAL '1 hour'"},
+		{name: "restricted admin", action: "ban", admin: true, setup: "INSERT INTO room_restrictions(room_id,user_id,action,redacted_at) VALUES ('room','actor','ban',now())"},
+		{name: "self", action: "ban", admin: true, target: "actor"},
+		{name: "cast receiver", action: "timeout", admin: true, setup: "UPDATE room_users SET is_cast_receiver=true WHERE id='listener'"},
+		{name: "unban after leaving", action: "unban", admin: true, unbanned: true, setup: "DELETE FROM room_users WHERE id='listener'; INSERT INTO room_restrictions(room_id,user_id,action,redacted_at) VALUES ('room','listener','ban',now())"},
+		{name: "no ban to lift", action: "unban", admin: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -34,9 +46,11 @@ func TestRoomParticipation(t *testing.T) {
 			t.Cleanup(func() { db.Close() })
 			db.SetMaxOpenConns(1)
 			_, err = db.ExecContext(ctx, `
- CREATE TEMP TABLE rooms (id text,host_id text,admin_password_hash text);
- CREATE TEMP TABLE room_users (id text,room_id text,is_admin bool,admin_password_hash text);
- CREATE TEMP TABLE sessions (id text,name text);
+ CREATE TEMP TABLE rooms (id text,host_id text,admin_password_hash text,name text);
+ CREATE TEMP TABLE room_users (id text,room_id text,is_admin bool,admin_password_hash text,is_cast_receiver bool DEFAULT false);
+ CREATE TEMP TABLE sessions (id text,name text,moderator_id text,moderator_version bigint,moderator_session_id text,moderator_expires_at timestamp);
+ CREATE TEMP TABLE admin_users (id text,session_version bigint);
+ INSERT INTO room_users VALUES ('listener','room',false,NULL);
  CREATE TEMP TABLE room_restrictions (LIKE public.room_restrictions INCLUDING ALL);
  CREATE TEMP TABLE room_moderation_log (LIKE public.room_moderation_log INCLUDING ALL);
  CREATE TEMP TABLE chat_usage (LIKE public.chat_usage INCLUDING ALL);
@@ -54,6 +68,12 @@ func TestRoomParticipation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if tt.setup != "" {
+				_, err = db.ExecContext(ctx, tt.setup)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			client := Client{DB: db}
 			for _, prepare := range []func() error{client.prepareModerateRoomStmt, client.prepareCreateMessageUsageStmt, client.prepareVotePlaylistItemStmt, client.prepareAddSkipVoteStmt} {
 				err = prepare()
@@ -61,8 +81,12 @@ func TestRoomParticipation(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			changed, err := client.ModerateRoom(ctx, "room", "actor", vibe.ModerationRequest{UserID: "listener", Action: tt.action})
-			if err != nil || changed != tt.blocked {
+			target := tt.target
+			if target == "" {
+				target = "listener"
+			}
+			changed, err := client.ModerateRoom(ctx, "room", "actor", vibe.ModerationRequest{UserID: target, Action: tt.action})
+			if err != nil || changed != (tt.blocked || tt.unbanned) {
 				t.Fatalf("moderation changed=%t err=%v", changed, err)
 			}
 			accepted, err := client.CreateMessageUsage(ctx, "room", "listener")
@@ -75,10 +99,76 @@ func TestRoomParticipation(t *testing.T) {
 					t.Fatalf("vote: %v", err)
 				}
 			}
+			expectedActions := 0
+			if changed {
+				expectedActions = 1
+			}
 			var actions int
 			err = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM room_moderation_log").Scan(&actions)
-			if err != nil || (actions == 1) != tt.blocked {
+			if err != nil || actions != expectedActions {
 				t.Fatalf("audit entries=%d err=%v", actions, err)
+			}
+		})
+	}
+}
+
+func TestModerationLog(t *testing.T) {
+	url := os.Getenv("VIBES_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("VIBES_TEST_DATABASE_URL is required for Postgres integration tests")
+	}
+	ctx := context.Background()
+	db, err := sql.Open("pgx", url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	db.SetMaxOpenConns(1)
+	_, err = db.ExecContext(ctx, `
+ CREATE TEMP TABLE rooms (id text, name text);
+ CREATE TEMP TABLE sessions (id text, name text);
+ CREATE TEMP TABLE room_moderation_log (LIKE public.room_moderation_log INCLUDING ALL);
+ INSERT INTO sessions VALUES ('actor','Room owner'), ('named','Blue whale');
+ INSERT INTO rooms VALUES ('room','Music');
+ INSERT INTO room_moderation_log (room_id,actor_id,user_id,action)
+ SELECT 'room','actor',CASE WHEN a.id = 201 THEN 'unknown' ELSE 'named' END,'ban'
+ FROM generate_series(1,201) a(id) ORDER BY a.id;
+ `)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := Client{DB: db}
+	err = client.prepareListModerationStmt()
+	if err != nil {
+		t.Fatal(err)
+	}
+	type pageTest struct {
+		name        string
+		from, count int
+	}
+	tests := []pageTest{
+		{name: "newest", count: 15},
+		{name: "next", from: 15, count: 15},
+		{name: "beyond old cap", from: 195, count: 6},
+		{name: "past end", from: 210},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err := client.ListModeration(ctx, tt.from, tt.from+14)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Total != 201 || result.From != tt.from || result.To != tt.from+max(0, tt.count-1) || result.Count != tt.count || len(result.Entries) != tt.count || result.Entries == nil {
+				t.Fatalf("unexpected page: %+v", result)
+			}
+			for i, entry := range result.Entries {
+				wantName := "Blue whale"
+				if tt.from+i == 0 {
+					wantName = "Listener"
+				}
+				if entry.ID != int64(201-tt.from-i) || entry.Name != wantName || entry.ActorName != "Room owner" || entry.RoomName != "Music" || entry.CreatedAt == 0 {
+					t.Fatalf("unexpected entry: %+v", entry)
+				}
 			}
 		})
 	}

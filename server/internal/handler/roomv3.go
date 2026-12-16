@@ -1097,6 +1097,13 @@ func RoomEventsV3(
 			// Leave this best-effort notification block on failure; still send the snapshot.
 			switch {
 			case !isNewSession:
+				if !isCastReceiver {
+					_, err = state.GetOrCreateSessionProfile(ctx, userID)
+					if err != nil {
+						log.Printf("error ensuring listener profile on connect: %v", err)
+						break
+					}
+				}
 				err = state.UpdateParticipant(ctx, roomID, userID, !isCastReceiver, isCastReceiver, castOwnerID)
 				if err != nil && ctx.Err() != nil {
 					return
@@ -1329,6 +1336,13 @@ func RoomEventsV3(
 					continue
 				}
 
+				if !participantRegistered && !isCastReceiver {
+					_, err = state.GetOrCreateSessionProfile(ctx, userID)
+					if err != nil {
+						log.Printf("error ensuring listener profile on heartbeat: %v", err)
+						continue
+					}
+				}
 				err = state.UpdateParticipant(ctx, roomID, userID, !isCastReceiver, isCastReceiver, castOwnerID)
 				if err != nil && ctx.Err() != nil {
 					return
