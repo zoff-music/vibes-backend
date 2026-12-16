@@ -8,6 +8,7 @@ import (
 
 type RoomEventV3StateFetcherUpdater interface {
 	RoomEventParticipantFetcherUpdater
+	SessionProfileFetcherCreator
 	RoomV2Fetcher
 	PlaylistItemsFetcher
 	PlaybackV2Fetcher
