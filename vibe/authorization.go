@@ -10,10 +10,17 @@ type OAuthAuthorizer interface {
 	GetOAuthURL(state, codeVerifier string) string
 }
 
-// AccessTokenUpserterGetter handles storing and retrieving access token data.
-type AccessTokenUpserterGetter interface {
+type AccessTokenUpserter interface {
 	UpsertAccessToken(ctx context.Context, userID, provider, accessToken, refreshToken string, expiresAt, refreshExpiresAt time.Time) error
+}
+
+type AccessTokenFetcher interface {
 	GetAccessToken(ctx context.Context, userID, provider string) (*AccessToken, error)
+}
+
+type AccessTokenUpserterGetter interface {
+	AccessTokenUpserter
+	AccessTokenFetcher
 }
 
 // AuthTokenCleaner handles cleaning up expired auth and access tokens.

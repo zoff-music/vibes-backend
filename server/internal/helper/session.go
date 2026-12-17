@@ -17,6 +17,15 @@ func GetAdminUserFromContext(ctx context.Context) (*vibe.AdminUser, bool) {
 	return user, ok
 }
 
+func GetMCPSessionFromContext(ctx context.Context) (*vibe.MCPSession, bool) {
+	session, ok := ctx.Value(MCPSessionKey).(vibe.MCPSession)
+	return &session, ok
+}
+
+type mcpSessionKey string
+
+const MCPSessionKey mcpSessionKey = "mcp_agent"
+
 const SessionKey = "session"
 
 const AdminUserKey = "admin_user"

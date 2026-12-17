@@ -21,6 +21,7 @@ import (
 )
 
 type SessionMiddleware struct {
+	MCPKeys                    vibe.AccessTokenFetcher
 	CastRouteNames             map[string]bool
 	RemoteRouteNames           map[string]bool
 	RemoteRoomRouteNames       map[string]bool
@@ -191,6 +192,103 @@ func (m *SessionMiddleware) Middleware(next http.Handler) http.Handler {
 	})
 }
 
+// MCP accepts only keys issued by the platform. Discovery and reads get a
+// read-only placeholder, never a new user. No HTTP or MCP cookie is issued.
+func (m *SessionMiddleware) MCP(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		if r.Header.Get(remoteRequestHeader) != "" || r.Header.Get(remoteSessionHeader) != "" {
+			http.Error(w, "unsupported agent credentials", http.StatusForbidden)
+			return
+		}
+
+		keys := r.Header.Values("X-Zoff-Agent-Key")
+		authorization := r.Header.Values("Authorization")
+		if len(authorization) != 0 {
+			if len(authorization) != 1 || len(keys) != 0 || !strings.HasPrefix(authorization[0], "Bearer "+vibe.MCPKeyPrefix) {
+				http.Error(w, "unsupported agent credentials", http.StatusForbidden)
+				return
+			}
+			keys = []string{strings.TrimPrefix(authorization[0], "Bearer ")}
+		}
+		if len(keys) > 1 {
+			http.Error(w, "ambiguous agent credentials", http.StatusBadRequest)
+			return
+		}
+
+		session := vibe.SessionPayload{
+			UserID:   uuid.Nil.String(),
+			AuthType: "cookie",
+			MCP:      true,
+		}
+		if len(keys) == 1 {
+			credential, scoped := strings.CutPrefix(keys[0], vibe.MCPKeyPrefix)
+			id, token, paired := strings.Cut(credential, ".")
+			parsed, err := uuid.Parse(id)
+			if !scoped || !paired || len(token) < 26 || len(token) > 128 || err != nil || parsed.String() != id {
+				http.Error(w, "invalid agent key", http.StatusUnauthorized)
+				return
+			}
+			grant, err := m.MCPKeys.GetAccessToken(r.Context(), id, vibe.MCPProvider)
+			if err != nil {
+				http.Error(w, "agent authentication unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			if grant.IsEmpty() || grant.UserID != id || grant.Provider != vibe.MCPProvider ||
+				!grant.ExpiresAt.After(time.Now()) || !hmac.Equal([]byte(grant.AccessToken), []byte(helper.MCPKeyHash(keys[0]))) {
+				http.Error(w, "invalid agent key", http.StatusUnauthorized)
+				return
+			}
+			session.UserID = grant.UserID
+		}
+
+		signed, err := m.sessionValue(session)
+		if err != nil {
+			http.Error(w, "could not establish agent session", http.StatusInternalServerError)
+			return
+		}
+
+		agent := vibe.MCPSession{
+			Cookie:      sessionCookieName + "=" + signed,
+			IP:          helper.ClientIP(r),
+			Established: len(keys) == 1,
+		}
+		ctx := context.WithValue(r.Context(), helper.SessionKey, session)
+		ctx = context.WithValue(ctx, helper.MCPSessionKey, agent)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+// MCPBrowser requires an existing platform cookie for key management. It never
+// creates a session. CORS validates Origin against the configured site list.
+func (m *SessionMiddleware) MCPBrowser(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		if r.Header.Get("Authorization") != "" || r.Header.Get("X-Zoff-Agent-Key") != "" ||
+			r.Header.Get(embedRequestHeader) != "" || r.Header.Get(remoteRequestHeader) != "" ||
+			r.Header.Get(remoteSessionHeader) != "" {
+			http.Error(w, "platform session required", http.StatusForbidden)
+			return
+		}
+		site := r.Header.Get("Sec-Fetch-Site")
+		if (site != "" && site != "same-origin") || (r.Method != http.MethodGet && r.Header.Get("Origin") == "") {
+			http.Error(w, "platform origin required", http.StatusForbidden)
+			return
+		}
+
+		browser, ok := m.extractSession(r, sessionCookieName)
+		if !ok || browser.MCP || browser.AuthType != "cookie" {
+			http.Error(w, "platform session required", http.StatusUnauthorized)
+			return
+		}
+
+		// The credential delegates this existing room identity, including
+		// its votes and room grants. No global admin cookie is forwarded.
+		ctx := context.WithValue(r.Context(), helper.SessionKey, browser)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
 func (m *SessionMiddleware) extractSession(r *http.Request, cookieName string) (vibe.SessionPayload, bool) {
 	cookie, err := r.Cookie(cookieName)
 	if err != nil {
@@ -250,17 +348,10 @@ func (m *SessionMiddleware) setSessionCookie(
 	sameSite http.SameSite,
 	payload vibe.SessionPayload,
 ) error {
-	if m.Secret == "" {
-		return fmt.Errorf("error setting session cookie: signing secret is required")
-	}
-
-	sessionJSON, err := json.Marshal(payload)
+	signed, err := m.sessionValue(payload)
 	if err != nil {
-		return fmt.Errorf("error marshaling session in setSessionCookie: %w", err)
+		return fmt.Errorf("error signing cookie in setSessionCookie: %w", err)
 	}
-
-	sessionEncoded := base64.StdEncoding.EncodeToString(sessionJSON)
-	signed := m.sign(sessionEncoded)
 	expiresAt := time.Now().Add(m.CookieMaxAge)
 
 	// #nosec G124 -- all session cookies are Secure and HttpOnly; SameSite is restricted to Lax or None above.
@@ -277,6 +368,22 @@ func (m *SessionMiddleware) setSessionCookie(
 	})
 
 	return nil
+}
+
+func (m *SessionMiddleware) sessionValue(payload vibe.SessionPayload) (string, error) {
+	if m.Secret == "" {
+		return "", fmt.Errorf("error setting session cookie: signing secret is required")
+	}
+
+	sessionJSON, err := json.Marshal(payload)
+	if err != nil {
+		return "", fmt.Errorf("error marshaling session in sessionValue: %w", err)
+	}
+
+	sessionEncoded := base64.StdEncoding.EncodeToString(sessionJSON)
+	signed := m.sign(sessionEncoded)
+
+	return signed, nil
 }
 
 func (m *SessionMiddleware) sign(value string) string {

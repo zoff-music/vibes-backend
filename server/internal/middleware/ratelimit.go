@@ -23,6 +23,7 @@ type RateLimitMiddleware struct {
 	RequiredRoutes map[string]bool
 	Checker        vibe.RateLimitChecker
 	Policies       map[string]vibe.RateLimitPolicy
+	MCPPolicies    map[string]vibe.RateLimitPolicy
 }
 
 func (m *RateLimitMiddleware) Middleware(next http.Handler) http.Handler {
@@ -33,12 +34,20 @@ func (m *RateLimitMiddleware) Middleware(next http.Handler) http.Handler {
 		}
 
 		routeName := mux.CurrentRoute(r).GetName()
-		if !m.RequiredRoutes[routeName] && !m.Enabled {
+		session, hasSession := helper.GetSessionFromContext(r.Context())
+		agent := hasSession && session.MCP
+		if !m.RequiredRoutes[routeName] && !m.Enabled && !agent {
 			next.ServeHTTP(w, r)
 			return
 		}
 
 		policy, ok := m.Policies[routeName]
+		if agent {
+			override, found := m.MCPPolicies[routeName]
+			if found {
+				policy, ok = override, true
+			}
+		}
 		if !ok {
 			policy = vibe.RateLimitPolicy{
 				Rate:  rateLimitDefaultRate,
@@ -72,50 +81,10 @@ func (m *RateLimitMiddleware) Middleware(next http.Handler) http.Handler {
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}
-		if policy.GlobalLimit > 0 {
-			globalRequest := vibe.RateLimitRequest{
-				RouteName:      bucket,
-				IdentityHash:   rateLimitGlobalIdentity,
-				IPIdentityHash: rateLimitGlobalIdentity,
-				Rate:           policy.GlobalRate,
-				Limit:          policy.GlobalLimit,
-				IPLimit:        policy.GlobalLimit,
-			}
-			globalResult, err := m.Checker.CheckRateLimit(r.Context(), globalRequest)
-			if err != nil {
-				if errors.Is(err, context.Canceled) {
-					w.WriteHeader(statusClientClosedRequest)
-					return
-				}
-				log.Printf("RateLimitMiddleware: error checking global limit: %v", err)
-				http.Error(w, "internal server error", http.StatusInternalServerError)
-				return
-			}
-			if !globalResult.Allowed {
-				retryAfter := max(globalResult.RetryAfter, time.Second)
-				retryAfterSeconds := (retryAfter + time.Second - 1) / time.Second
-				body, err := json.Marshal(internalerror.ErrorCodeResponseBody{
-					Namespace: "vibes-backend",
-					Error:     "rate_limit",
-					Message:   "Too many requests. Please wait and try again.",
-					Propagate: true,
-				})
-				if err != nil {
-					log.Printf("RateLimitMiddleware: error marshalling global rate limit response: %v", err)
-					http.Error(w, "internal server error", http.StatusInternalServerError)
-					return
-				}
-				w.Header().Set("Retry-After", strconv.FormatInt(int64(retryAfterSeconds), 10))
-				w.Header().Set("Content-Type", "application/json")
-				w.Header().Set("X-preserve-error", "1")
-				w.WriteHeader(http.StatusTooManyRequests)
-				_, _ = w.Write(body)
-				return
-			}
-		}
-
-		session, hasSession := helper.GetSessionFromContext(r.Context())
 		clientIP := helper.ClientIP(r)
+		if agent || routeName == "MCP" {
+			clientIP = helper.MCPNetwork(r)
+		}
 		deviceIdentity := strings.Join(
 			[]string{clientIP, strings.TrimSpace(r.UserAgent())},
 			"\x00",
@@ -132,37 +101,57 @@ func (m *RateLimitMiddleware) Middleware(next http.Handler) http.Handler {
 			Limit:          policy.Limit,
 			IPLimit:        ipLimit,
 		}
-		result, err := m.Checker.CheckRateLimit(r.Context(), request)
-		if err != nil {
-			if errors.Is(err, context.Canceled) {
-				w.WriteHeader(statusClientClosedRequest)
-				return
+		checks := []vibe.RateLimitRequest{request}
+		if policy.GlobalLimit > 0 {
+			globalRequest := vibe.RateLimitRequest{
+				RouteName:      bucket,
+				IdentityHash:   rateLimitGlobalIdentity,
+				IPIdentityHash: rateLimitGlobalIdentity,
+				Rate:           policy.GlobalRate,
+				Limit:          policy.GlobalLimit,
+				IPLimit:        policy.GlobalLimit,
 			}
-			log.Printf("RateLimitMiddleware: error checking limit: %v", err)
-			http.Error(w, "internal server error", http.StatusInternalServerError)
-			return
+			// A denied agent must not exhaust the shared media verification
+			// allowance. Keep the existing global-first order for generation.
+			if agent {
+				checks = append(checks, globalRequest)
+			} else {
+				checks = []vibe.RateLimitRequest{globalRequest, request}
+			}
 		}
-
-		if !result.Allowed {
-			retryAfter := max(result.RetryAfter, time.Second)
-			retryAfterSeconds := (retryAfter + time.Second - 1) / time.Second
-			body, err := json.Marshal(internalerror.ErrorCodeResponseBody{
-				Namespace: "vibes-backend",
-				Error:     "rate_limit",
-				Message:   "Too many requests. Please wait and try again.",
-				Propagate: true,
-			})
+		for _, check := range checks {
+			result, err := m.Checker.CheckRateLimit(r.Context(), check)
 			if err != nil {
-				log.Printf("RateLimitMiddleware: error marshalling rate limit response: %v", err)
+				if errors.Is(err, context.Canceled) {
+					w.WriteHeader(statusClientClosedRequest)
+					return
+				}
+				log.Printf("RateLimitMiddleware: error checking limit: %v", err)
 				http.Error(w, "internal server error", http.StatusInternalServerError)
 				return
 			}
-			w.Header().Set("Retry-After", strconv.FormatInt(int64(retryAfterSeconds), 10))
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("X-preserve-error", "1")
-			w.WriteHeader(http.StatusTooManyRequests)
-			_, _ = w.Write(body)
-			return
+
+			if !result.Allowed {
+				retryAfter := max(result.RetryAfter, time.Second)
+				retryAfterSeconds := (retryAfter + time.Second - 1) / time.Second
+				body, err := json.Marshal(internalerror.ErrorCodeResponseBody{
+					Namespace: "vibes-backend",
+					Error:     "rate_limit",
+					Message:   "Too many requests. Please wait and try again.",
+					Propagate: true,
+				})
+				if err != nil {
+					log.Printf("RateLimitMiddleware: error marshalling rate limit response: %v", err)
+					http.Error(w, "internal server error", http.StatusInternalServerError)
+					return
+				}
+				w.Header().Set("Retry-After", strconv.FormatInt(int64(retryAfterSeconds), 10))
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("X-preserve-error", "1")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write(body)
+				return
+			}
 		}
 
 		next.ServeHTTP(w, r)

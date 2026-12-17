@@ -25,6 +25,7 @@ import (
 	redisclient "github.com/zoff-music/vibes-backend/client/redis"
 	"github.com/zoff-music/vibes-backend/client/soundcloud"
 	"github.com/zoff-music/vibes-backend/client/youtube"
+	"github.com/zoff-music/vibes-backend/client/zoff"
 	"github.com/zoff-music/vibes-backend/config"
 	"github.com/zoff-music/vibes-backend/monitoring/metrics"
 	"github.com/zoff-music/vibes-backend/monitoring/tracing"
@@ -44,6 +45,7 @@ type Server struct {
 	Gemini         *gemini.Client
 	JEV            *jev.Client
 	Plausible      *plausible.Client
+	Zoff           *zoff.Client
 	Router         *mux.Router
 	InternalRouter *mux.Router
 	requests       middleware.DrainMiddleware
@@ -98,6 +100,15 @@ func (s *Server) Create(ctx context.Context, config *config.Config) error {
 	if err != nil {
 		return fmt.Errorf("error initializing plausible client: %w", err)
 	}
+
+	s.Router = mux.NewRouter()
+	zoffClient := zoff.Client{Router: s.Router}
+	err = zoffClient.Init(ctx, config)
+	if err != nil {
+		return fmt.Errorf("error initializing local room API client: %w", err)
+	}
+
+	s.Zoff = &zoffClient
 	s.Plausible = &plausibleClient
 	s.Config = config
 	s.DB = &dbClient
@@ -106,7 +117,6 @@ func (s *Server) Create(ctx context.Context, config *config.Config) error {
 	s.SoundCloud = &soundcloudClient
 	s.Gemini = &geminiClient
 	s.JEV = &jevClient
-	s.Router = mux.NewRouter()
 	s.Router.Use(middleware.RequestBodyMiddleware{MaxBytes: config.RequestBodyMaxBytes}.Middleware)
 	s.InternalRouter = mux.NewRouter()
 	s.HTTP = &http.Server{
