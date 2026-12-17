@@ -37,6 +37,18 @@ OAuth, provider, and administration operations retain their supported v1 routes.
 Deprecated room, provider, remote, and admin contracts have been removed. See
 [sessions and live updates](flows/sessions.md) for snapshot and replay behavior.
 
+## Agent access
+
+`POST /api/v1/mcp` provides [MCP tools over Streamable HTTP](MCP.md).
+Room discovery, exact room lookup, queue and playback reads require no key.
+Writes use a key issued in [AI agent access](https://zoff.me/settings/agents)
+and share that browser's existing room identity and permissions. The platform
+uses `GET /api/v1/mcp/keys` for status, `POST` to issue or replace the key and
+`DELETE` to revoke it. These routes require a signed platform session.
+
+MCP has no media search. Find media on the platform or elsewhere, then
+add it by provider link or ID. The backend supplies the metadata.
+
 ## Current MUSIC and WATCH contracts
 
 | Route | Responsibility |

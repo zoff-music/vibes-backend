@@ -35,6 +35,18 @@ The [frontend](https://github.com/zoff-music/vibes-frontend) owns user interface
 The [migrator](https://github.com/zoff-music/vibes-migrator) owns PostgreSQL schema
 changes. This service coordinates state; it does not host or extract media streams.
 
+## AI agents
+
+Connect an MCP client to `https://zoff.me/api/v1/mcp` over Streamable HTTP.
+Browse public rooms or look up an existing room by name or ID. For changes,
+[generate a key](https://zoff.me/settings/agents) in your Zoff browser and
+save it in your client's secret settings. The agent shares that browser's
+room permissions and votes.
+
+MCP has no media search. Find music on the Zoff platform, YouTube, SoundCloud
+or elsewhere, then add a track or playlist by link or ID. Zoff verifies the
+metadata. See the [tool guide](docs/MCP.md) for setup, queue and playback examples.
+
 ## Getting Started
 
 ### Prerequisites

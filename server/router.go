@@ -22,6 +22,23 @@ func (s *Server) setupRoutes() {
 	analytics.HandleFunc(v1API+"/usage-events", handler.CreateActivities(s.Plausible, s.Config.PlausibleDomain)).Methods(http.MethodPost, http.MethodOptions).Name("CreateActivitiesLegacy")
 	s.addTracingAndMetrics(analytics)
 	s.addRateLimitMiddleware(analytics)
+
+	agents := s.Router.NewRoute().Subrouter()
+	agents.HandleFunc(v1API+"/mcp", handler.MCP(s.Zoff, s.Redis)).Methods(http.MethodPost, http.MethodOptions, http.MethodGet, http.MethodDelete).Name("MCP")
+	agentSession := middleware.SessionMiddleware{Secret: s.Config.CookieSecret, MCPKeys: s.DB}
+	s.addTracingAndMetrics(agents)
+	// Bound invalid credential attempts before looking up tokens in Postgres.
+	s.addRateLimitMiddleware(agents)
+	agents.Use(agentSession.MCP)
+
+	keys := s.Router.NewRoute().Subrouter()
+	keys.HandleFunc(v1API+"/mcp/keys", handler.GetMCPKey(s.DB)).Methods(http.MethodGet, http.MethodOptions).Name("GetMCPKey")
+	keys.HandleFunc(v1API+"/mcp/keys", handler.CreateMCPKey(s.DB, s.Redis)).Methods(http.MethodPost, http.MethodOptions).Name("CreateMCPKey")
+	keys.HandleFunc(v1API+"/mcp/keys", handler.DeleteMCPKey(s.DB)).Methods(http.MethodDelete, http.MethodOptions).Name("DeleteMCPKey")
+	s.addTracingAndMetrics(keys)
+	keys.Use(agentSession.MCPBrowser)
+	s.addRateLimitMiddleware(keys)
+
 	apiV1 := s.Router.PathPrefix(v1API).Subrouter()
 	apiV2 := s.Router.PathPrefix(v2API).Subrouter()
 	apiV3 := s.Router.PathPrefix(v3API).Subrouter()
@@ -150,13 +167,30 @@ func (s *Server) addRateLimitMiddleware(routers ...*mux.Router) {
 	rm := middleware.RateLimitMiddleware{
 		Enabled: s.Config.RateLimitEnabled,
 		RequiredRoutes: map[string]bool{
+			"MCP":                    true,
+			"CreateMCPKey":           true,
+			"GetMCPKey":              true,
+			"DeleteMCPKey":           true,
 			"CreateActivities":       true,
 			"CreateActivitiesLegacy": true,
 			"AdminLogin":             true,
 			"CreateMessages":         true,
 		},
 		Checker: s.Redis,
+		// Keep verification within an agent-specific budget, even on servers
+		// that disable the optional platform rate limits. Hits in the shared
+		// metadata cache need no provider calls.
+		MCPPolicies: map[string]vibe.RateLimitPolicy{
+			"GetYouTubeItemV2":     {Bucket: "MCPYouTubeItem", Rate: time.Hour, Limit: 100, IPLimit: 250, GlobalRate: 24 * time.Hour, GlobalLimit: 1000},
+			"GetYouTubePlaylistV2": {Bucket: "MCPYouTubePlaylist", Rate: time.Hour, Limit: 4, IPLimit: 12, GlobalRate: 24 * time.Hour, GlobalLimit: 20},
+			"CreateSessionV2":      {Bucket: "MCPAuthenticate", Rate: time.Minute, Limit: 5, IPLimit: 20},
+			"CreateRoomV2":         {Bucket: "MCPCreateRoom", Rate: time.Hour, Limit: 10, IPLimit: 30},
+		},
 		Policies: map[string]vibe.RateLimitPolicy{
+			"CreateMCPKey":           {Rate: time.Hour, Limit: 6, IPLimit: 30},
+			"GetMCPKey":              {Rate: time.Minute, Limit: 30},
+			"DeleteMCPKey":           {Rate: time.Minute, Limit: 10},
+			"MCP":                    {Rate: time.Minute, Limit: 120},
 			"CreateActivities":       {Bucket: "CreateAnalyticsEvent", Rate: time.Minute, Limit: 120, IPLimit: 1200},
 			"CreateActivitiesLegacy": {Bucket: "CreateAnalyticsEvent", Rate: time.Minute, Limit: 120, IPLimit: 1200},
 			"CreateRoomV2":           {Bucket: "CreateRoom", Rate: time.Minute, Limit: 10},

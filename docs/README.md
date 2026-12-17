@@ -6,6 +6,7 @@ the sequence diagrams for the request or background flow you are changing.
 - [Architecture](ARCHITECTURE.md)
 - [Application flows](FLOWS.md)
 - [API contract](API.md)
+- [MCP for AI agents](MCP.md)
 - [MUSIC and WATCH providers](MUSIC-PROVIDERS.md)
 
 The generated Swagger UI at `/api/swagger/` describes current route payloads.
