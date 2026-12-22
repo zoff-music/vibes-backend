@@ -19,6 +19,15 @@ type RoomEventV3Payload struct {
 	Payload []byte `json:"payload"`
 }
 
+// IsPlaylistEvent classifies the v3 payload after replay and vote compaction.
+func (v RoomEventV3Payload) IsPlaylistEvent() bool {
+	switch v.Type {
+	case PlaylistItemsSnapshot, PlaylistItemAdded, PlaylistItemRemoved, PlaylistItemUpdated:
+		return true
+	}
+	return false
+}
+
 // RoomEventHeader allows replay compaction without decoding large payloads.
 type RoomEventHeader struct {
 	Type string `json:"type"`
@@ -149,5 +158,7 @@ const PlaylistItemRemoved = "playlist_item_removed"
 const PlaylistItemUpdated = "playlist_item_updated"
 
 const PlaylistItemsSnapshot = "playlist_items_snapshot"
+
+const PlaylistChanged = "playlist_changed"
 
 const PlaylistItemsUpdate = "playlist_items_update"

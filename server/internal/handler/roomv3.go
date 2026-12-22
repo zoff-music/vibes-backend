@@ -945,10 +945,13 @@ func GetItemsV3(db vibe.ItemsV3Fetcher) http.HandlerFunc {
 //	@Produce	text/event-stream
 //
 // @Param lastEventId query string false "Last received stream cursor; used when Last-Event-ID is absent"
+// @Param playlist query string false "Queue events. Full sends snapshots and item deltas. Changes sends playlist_changed with true instead. None omits queue events." Enums(full,changes,none)
+// @Param members query boolean false "Set false to omit member profiles while retaining listener counts."
 // @Param Last-Event-ID header string false "Last received stream cursor"
 //
 //	@Param		id	path	string	true	"Room ID"
 //	@Success	200	{string}	string "SSE frames with event-specific JSON data; see the stream description"
+//	@Failure	400	{object}	vibe.ErrorResponse
 //	@Failure	500	{object}	vibe.ErrorResponse
 //	@Router		/api/v3/rooms/{id}/events [get]
 func RoomEventsV3(
@@ -959,6 +962,34 @@ func RoomEventsV3(
 		ctx := r.Context()
 		vars := mux.Vars(r)
 		roomID := vars["id"]
+		query := r.URL.Query()
+		playlist := query.Get("playlist")
+		members := query.Get("members")
+		if (playlist != "" && playlist != "full" && playlist != "changes" && playlist != "none") ||
+			(members != "" && members != "true" && members != "false") {
+			handleError(
+				w,
+				fmt.Errorf("error invalid playlist or members selection in RoomEventsV3"),
+				http.StatusBadRequest,
+				false,
+			)
+			return
+		}
+
+		var changeData []byte
+		if playlist == "changes" {
+			data, err := json.Marshal(true)
+			if err != nil {
+				handleError(
+					w,
+					fmt.Errorf("error marshaling playlist change in RoomEventsV3: %w", err),
+					http.StatusInternalServerError,
+					true,
+				)
+				return
+			}
+			changeData = data
+		}
 
 		// Get UserID from session/context.
 		userID := ""
@@ -996,7 +1027,7 @@ func RoomEventsV3(
 		topicName := fmt.Sprintf("room:%s", roomID)
 		lastEventID := r.Header.Get("Last-Event-ID")
 		if lastEventID == "" {
-			lastEventID = r.URL.Query().Get("lastEventId")
+			lastEventID = query.Get("lastEventId")
 		}
 		replay, err := events.PrepareReplay(ctx, topicName, lastEventID)
 		if err != nil {
@@ -1174,18 +1205,25 @@ func RoomEventsV3(
 				return
 			}
 
-			playlistItems, err := state.GetPlaylistItems(ctx, roomID)
-			if err != nil {
-				log.Printf("error fetching playlist items snapshot in RoomEventsV3: %v", err)
-				return
-			}
-			if playlistItems == nil {
-				playlistItems = []vibe.PlaylistItem{}
-			}
-			playlistItemsData, err := json.Marshal(playlistItems)
-			if err != nil {
-				log.Printf("error marshaling playlist items snapshot in RoomEventsV3: %v", err)
-				return
+			// A paged reader refreshes just its current range after subscribing.
+			// Playback-only readers never need a queue read, even on replay gaps.
+			playlistEvent := vibe.PlaylistChanged
+			playlistItemsData := changeData
+			if playlist == "" || playlist == "full" {
+				playlistEvent = vibe.PlaylistItemsSnapshot
+				playlistItems, fetchErr := state.GetPlaylistItems(ctx, roomID)
+				if fetchErr != nil {
+					log.Printf("error fetching playlist items snapshot in RoomEventsV3: %v", fetchErr)
+					return
+				}
+				if playlistItems == nil {
+					playlistItems = []vibe.PlaylistItem{}
+				}
+				playlistItemsData, err = json.Marshal(playlistItems)
+				if err != nil {
+					log.Printf("error marshaling playlist items snapshot in RoomEventsV3: %v", err)
+					return
+				}
 			}
 
 			playback, err := state.GetPlaybackStateV2(ctx, roomID)
@@ -1237,31 +1275,33 @@ func RoomEventsV3(
 			}
 			flusher.Flush()
 
-			if cursorID != "" {
-				_, err = fmt.Fprintf(w, "id: %s\n", cursorID)
+			if playlist != "none" {
+				if cursorID != "" {
+					_, err = fmt.Fprintf(w, "id: %s\n", cursorID)
+					if err != nil {
+						log.Printf("error writing playlist items snapshot event id in RoomEventsV3: %v", err)
+						return
+					}
+				}
+				_, err = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", playlistEvent, playlistItemsData)
 				if err != nil {
-					log.Printf("error writing playlist items snapshot event id in RoomEventsV3: %v", err)
+					log.Printf("error writing playlist items snapshot in RoomEventsV3: %v", err)
 					return
 				}
-			}
-			_, err = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", vibe.PlaylistItemsSnapshot, playlistItemsData)
-			if err != nil {
-				log.Printf("error writing playlist items snapshot in RoomEventsV3: %v", err)
-				return
-			}
-			if cursorID != "" {
-				cursorData, marshalErr := json.Marshal(vibe.RoomEventCursor{ID: cursorID})
-				if marshalErr != nil {
-					log.Printf("error marshaling playlist items snapshot cursor in RoomEventsV3: %v", marshalErr)
-					return
+				if cursorID != "" {
+					cursorData, marshalErr := json.Marshal(vibe.RoomEventCursor{ID: cursorID})
+					if marshalErr != nil {
+						log.Printf("error marshaling playlist items snapshot cursor in RoomEventsV3: %v", marshalErr)
+						return
+					}
+					_, err = fmt.Fprintf(w, "id: %s\nevent: %s\ndata: %s\n\n", cursorID, vibe.EventCursor, cursorData)
+					if err != nil {
+						log.Printf("error writing playlist items snapshot cursor in RoomEventsV3: %v", err)
+						return
+					}
 				}
-				_, err = fmt.Fprintf(w, "id: %s\nevent: %s\ndata: %s\n\n", cursorID, vibe.EventCursor, cursorData)
-				if err != nil {
-					log.Printf("error writing playlist items snapshot cursor in RoomEventsV3: %v", err)
-					return
-				}
+				flusher.Flush()
 			}
-			flusher.Flush()
 
 			if cursorID != "" {
 				_, err = fmt.Fprintf(w, "id: %s\n", cursorID)
@@ -1428,13 +1468,18 @@ func RoomEventsV3(
 					lastMembersPayload = event.Payload
 				}
 
+				converted, err := event.ToRoomEventV3Payload()
+				if err != nil {
+					log.Printf("error converting room event in RoomEventsV3: %v", err)
+					return
+				}
+				isPlaylist := converted.IsPlaylistEvent()
 				filterID := userID
 				if isCastReceiver && castOwnerID != "" {
 					filterID = castOwnerID
 				}
-				if event.UserID != "" &&
-					event.UserID == filterID &&
-					event.Origin != vibe.RoomEventOriginRemote {
+				ownEvent := event.UserID != "" && event.UserID == filterID && event.Origin != vibe.RoomEventOriginRemote
+				if ownEvent || (isPlaylist && playlist == "none") || (converted.Type == vibe.MembersUpdate && members == "false") {
 					if event.ID != "" {
 						cursorData, marshalErr := json.Marshal(vibe.RoomEventCursor{ID: event.ID})
 						if marshalErr != nil {
@@ -1451,14 +1496,12 @@ func RoomEventsV3(
 					continue
 				}
 
-				converted, err := event.ToRoomEventV3Payload()
-				if err != nil {
-					log.Printf("error converting room event in RoomEventsV3: %v", err)
-					return
-				}
-
 				eventType := converted.Type
 				payload := converted.Payload
+				if isPlaylist && playlist == "changes" {
+					eventType = vibe.PlaylistChanged
+					payload = changeData
+				}
 
 				if event.ID != "" {
 					_, err = fmt.Fprintf(w, "id: %s\n", event.ID)

@@ -40,10 +40,23 @@ sequenceDiagram
     API-->>Platform: Incremental events with IDs
 ```
 
-The v3 stream starts with
-`playlist_items_snapshot` when necessary, then delivers individual item changes
-and typed MUSIC/WATCH room state. Clients persist the delivered cursor and reconnect using
-`Last-Event-ID` or `lastEventId`. A heartbeat is not a queue snapshot.
+The v3 stream starts with `playlist_items_snapshot` when necessary, then delivers
+individual item changes and typed MUSIC/WATCH room state. Clients persist the
+delivered cursor and reconnect using `Last-Event-ID` or `lastEventId`.
+
+Queue delivery on `GET /api/v3/rooms/{id}/events` is optional.
+
+- The default `playlist=full` keeps snapshots and individual item changes.
+- With `playlist=changes`, a snapshot or queue change sends `playlist_changed`
+  with JSON `true`. Paged clients can coalesce notifications and request just
+  their visible range from the items endpoint. Refresh on the first signal too,
+  so changes between rendering a page and opening the stream are reflected.
+- With `playlist=none`, the server skips queue reads and queue events. The
+  current item remains part of the playback event.
+
+Set `members=false` to omit member profiles and keep the listener count.
+Filtered events still advance the cursor. Start without a cursor when changing
+the selection so the newly requested data gets a fresh snapshot.
 
 Chat uses a separate messages stream, so clients can opt out of that UI without
 dropping room playback updates. See [chat and room activity](messages.md).
