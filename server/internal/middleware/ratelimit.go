@@ -55,7 +55,10 @@ func (m *RateLimitMiddleware) Middleware(next http.Handler) http.Handler {
 			}
 		}
 
-		bucket := policy.Bucket
+		bucket := policy.ProviderBuckets[mux.Vars(r)["provider"]]
+		if bucket == "" {
+			bucket = policy.Bucket
+		}
 		if bucket == "" {
 			bucket = routeName
 		}

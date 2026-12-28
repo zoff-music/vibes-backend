@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/mux"
 	"github.com/zoff-music/vibes-backend/server/internal/helper"
 	"github.com/zoff-music/vibes-backend/vibe"
 )
@@ -73,16 +74,19 @@ func TestPlaylistOAuthCallback(t *testing.T) {
 			f := &playlistOAuthFixture{}
 			ctx := context.WithValue(t.Context(), helper.SessionKey, vibe.SessionPayload{UserID: "initiator", AuthType: "cookie"})
 			start := httptest.NewRequestWithContext(ctx, http.MethodGet, "/?playlist="+url.QueryEscape(tt.source)+"&channel="+channel+"&flow="+tt.flow+"&challenge="+challenge, nil)
+			vars := map[string]string{"provider": tt.provider}
+			start = mux.SetURLVars(start, vars)
 			redirect := httptest.NewRecorder()
-			Authorize(f, f, tt.provider)(redirect, start)
+			Authorize(f, map[string]vibe.OAuthAuthorizer{tt.provider: f})(redirect, start)
 			if redirect.Code != http.StatusTemporaryRedirect || f.state == "" {
 				t.Fatal("authorization did not start")
 			}
 			state := f.state
 			callbackCtx := context.WithValue(t.Context(), helper.SessionKey, vibe.SessionPayload{UserID: tt.callbackUser, AuthType: "cookie"})
 			callback := httptest.NewRequestWithContext(callbackCtx, http.MethodGet, "/?code=provider-code&state="+url.QueryEscape(state), nil)
+			callback = mux.SetURLVars(callback, vars)
 			result := httptest.NewRecorder()
-			OAuthCallback(f, f, tt.provider)(result, callback)
+			OAuthCallback(f, map[string]vibe.OAuthExchanger{tt.provider: f})(result, callback)
 			if result.Code != tt.status || strings.Contains(result.Body.String(), "provider-access") || strings.Contains(result.Body.String(), "provider-refresh") {
 				t.Fatal("unexpected callback response")
 			}
@@ -106,7 +110,7 @@ func TestPlaylistOAuthCallback(t *testing.T) {
 				}
 			}
 			replay := httptest.NewRecorder()
-			OAuthCallback(f, f, tt.provider)(replay, callback)
+			OAuthCallback(f, map[string]vibe.OAuthExchanger{tt.provider: f})(replay, callback)
 			if replay.Code != http.StatusBadRequest {
 				t.Fatal("callback accepted a replay")
 			}
