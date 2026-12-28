@@ -1,8 +1,11 @@
 package database
 
 import (
+	"context"
+	"database/sql"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/zoff-music/vibes-backend/config"
 )
@@ -36,5 +39,48 @@ func TestPrepareStatements(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func closeFixtureDatabase(t *testing.T, db *sql.DB) {
+	t.Helper()
+	t.Cleanup(func() {
+		err := db.Close()
+		if err != nil {
+			t.Errorf("error closing fixture database: %v", err)
+		}
+	})
+}
+
+func prepareFixture(t *testing.T, db *sql.DB, query string) *sql.Stmt {
+	t.Helper()
+	ctx := t.Context()
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	stmt, err := db.PrepareContext(cctx, query)
+	if err != nil {
+		t.Fatalf("error preparing fixture: %v", err)
+	}
+	t.Cleanup(func() {
+		err := stmt.Close()
+		if err != nil {
+			t.Errorf("error closing fixture statement: %v", err)
+		}
+	})
+	return stmt
+}
+
+// PostgreSQL prepares one statement at a time. Keep multi-step setup explicit.
+func executeFixtures(t *testing.T, db *sql.DB, queries ...string) {
+	t.Helper()
+	ctx := t.Context()
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for _, query := range queries {
+		stmt := prepareFixture(t, db, query)
+		_, err := stmt.ExecContext(cctx)
+		if err != nil {
+			t.Fatalf("error executing fixture: %v", err)
+		}
 	}
 }

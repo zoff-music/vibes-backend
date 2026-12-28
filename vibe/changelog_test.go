@@ -7,11 +7,12 @@ import (
 
 func TestSingleChangelogEmoji(t *testing.T) {
 	pattern := regexp.MustCompile(ChangelogEmojiPattern)
-	tests := []struct {
+	type testCase struct {
 		name  string
 		emoji string
 		valid bool
-	}{
+	}
+	tests := []testCase{
 		{"existing vote", "👏", true},
 		{"skin tone and profession", "👩🏽‍🚀", true},
 		{"different skin tones", "🫱🏽‍🫲🏿", true},
@@ -29,7 +30,8 @@ func TestSingleChangelogEmoji(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := pattern.MatchString(tt.emoji); got != tt.valid {
+			got := pattern.MatchString(tt.emoji)
+			if got != tt.valid {
 				t.Errorf("MatchString(%q) = %t, want %t", tt.emoji, got, tt.valid)
 			}
 		})

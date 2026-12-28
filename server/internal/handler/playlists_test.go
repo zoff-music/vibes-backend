@@ -67,7 +67,7 @@ func (f *metadataFixture) NotifyRoomUpdatesV3(_ context.Context, _ string, event
 	return nil
 }
 func TestMetadataRefresh(t *testing.T) {
-	tests := []struct {
+	type testCase struct {
 		name        string
 		restriction string
 		providerErr error
@@ -75,7 +75,8 @@ func TestMetadataRefresh(t *testing.T) {
 		interval    time.Duration
 		deferred    time.Duration
 		wantErr     bool
-	}{
+	}
+	tests := []testCase{
 		{name: "embedding disabled removes item", restriction: vibe.PlaybackRestrictionEmbedding, removed: true},
 		{name: "available refreshes in five days", interval: 5 * 24 * time.Hour},
 		{name: "age restriction is not embedding disabled", restriction: vibe.PlaybackRestrictionAge, interval: 5 * 24 * time.Hour},
@@ -122,14 +123,15 @@ func (f *metadataFixture) CompleteMetadata(_ context.Context, provider, sourceID
 func (f *metadataFixture) ReleaseMetadata(context.Context, string, string, string) error { return nil }
 
 func TestMetadataDeduplication(t *testing.T) {
-	tests := []struct {
+	type testCase struct {
 		name        string
 		entries     int
 		unique      int
 		force       bool
 		unavailable bool
 		calls       int
-	}{
+	}
+	tests := []testCase{
 		{name: "cached sources avoid provider requests", entries: 10000, unique: 5000, calls: 5000},
 		{name: "error reports bypass cached result", entries: 2, unique: 1, force: true, calls: 2},
 		{name: "unavailable results remove each duplicate", entries: 3, unique: 1, unavailable: true, calls: 1},
@@ -187,12 +189,13 @@ func (f *playlistImportFixture) CreatePlaylistImport(_ context.Context, _, _, _ 
 }
 
 func TestImportPlaylistAvailability(t *testing.T) {
-	tests := []struct {
+	type testCase struct {
 		name   string
 		items  []string
 		status int
 		count  int
-	}{
+	}
+	tests := []testCase{
 		{"one item blocked after preview", []string{"blocked", "available", "available"}, http.StatusAccepted, 1},
 		{"verification expired for an item", []string{"available", "expired"}, http.StatusBadRequest, 0},
 		{"all items unavailable", []string{"blocked"}, http.StatusBadRequest, 0},

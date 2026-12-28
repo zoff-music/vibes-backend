@@ -13,11 +13,12 @@ import (
 )
 
 func TestPlaylistAccess(t *testing.T) {
-	tests := []struct {
+	type testCase struct {
 		name, token, wantToken string
 		status                 int
 		wantAccessError        bool
-	}{
+	}
+	tests := []testCase{
 		{"public", "", "app-token", 200, false},
 		{"private", "", "app-token", 404, true},
 		{"forbidden", "", "app-token", 403, true},
@@ -33,11 +34,17 @@ func TestPlaylistAccess(t *testing.T) {
 				if r.URL.Path == "/resolve" {
 					w.WriteHeader(tt.status)
 					if tt.status == 200 {
-						_ = json.NewEncoder(w).Encode(soundCloudPlaylistResponse{URN: "soundcloud:playlists:1", Kind: "playlist"})
+						err := json.NewEncoder(w).Encode(soundCloudPlaylistResponse{URN: "soundcloud:playlists:1", Kind: "playlist"})
+						if err != nil {
+							t.Errorf("error encoding provider fixture: %v", err)
+						}
 					}
 					return
 				}
-				_ = json.NewEncoder(w).Encode(soundCloudPlaylistTracksResponse{Collection: []trackResponse{}})
+				err := json.NewEncoder(w).Encode(soundCloudPlaylistTracksResponse{Collection: []trackResponse{}})
+				if err != nil {
+					t.Errorf("error encoding provider fixture: %v", err)
+				}
 			}))
 			t.Cleanup(upstream.Close)
 			c := Client{Enabled: true, Endpoint: upstream.URL, HTTPClient: client.HTTPClient{Client: upstream.Client()}, accessToken: "app-token", tokenExpiresAt: time.Now().Add(time.Hour)}

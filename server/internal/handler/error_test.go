@@ -11,12 +11,13 @@ import (
 )
 
 func TestHandleErrorCancellation(t *testing.T) {
-	tests := []struct {
+	type testCase struct {
 		name   string
 		err    error
 		status int
 		logged bool
-	}{
+	}
+	tests := []testCase{
 		{name: "canceled", err: context.Canceled, status: 499},
 		{name: "wrapped cancellation", err: fmt.Errorf("error fetching stats: %w", context.Canceled), status: 499},
 		{name: "deadline remains a failure", err: context.DeadlineExceeded, status: 500, logged: true},
@@ -30,7 +31,12 @@ func TestHandleErrorCancellation(t *testing.T) {
 			t.Cleanup(func() { log.SetOutput(previous) })
 			response := httptest.NewRecorder()
 
-			handleError(response, tt.err, http.StatusInternalServerError, true)
+			handleError(
+				response,
+				tt.err,
+				http.StatusInternalServerError,
+				true,
+			)
 
 			if response.Code != tt.status {
 				t.Fatalf("status = %d, want %d", response.Code, tt.status)

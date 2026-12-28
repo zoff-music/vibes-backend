@@ -1,11 +1,9 @@
 package database
 
 import (
-	"context"
 	"database/sql"
 	"os"
 	"testing"
-	"time"
 )
 
 func TestGetStoredPlaybackStateV2(t *testing.T) {
@@ -25,35 +23,29 @@ func TestGetStoredPlaybackStateV2(t *testing.T) {
 		}
 	})
 	db.SetMaxOpenConns(1)
-	ctx := t.Context()
-	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	_, err = db.ExecContext(cctx, `
-		CREATE TEMP TABLE playback_state (LIKE public.playback_state INCLUDING DEFAULTS);
-		CREATE TEMP TABLE playlist_items (LIKE public.playlist_items INCLUDING DEFAULTS);
-		CREATE TEMP TABLE playlist_item_votes (LIKE public.playlist_item_votes INCLUDING DEFAULTS);
-		CREATE TEMP TABLE sessions (LIKE public.sessions INCLUDING DEFAULTS);
-		INSERT INTO sessions (id, name) VALUES ('member', 'Current name');
-		INSERT INTO playlist_items (
-			id, room_id, source_type, source_id, title, thumbnail_url, duration, added_by, added_by_nickname
-		) VALUES
-			('one', 'a', 'youtube', '1', 'One', 'image', 120, 'member', 'Old name'),
-			('two', 'b', 'soundcloud', '2', 'Two', 'image', 1, 'guest', 'Guest'),
-			('three', 'c', 'disabled', '3', 'Three', 'image', 100, 'guest', 'Guest'),
-			('four', 'd', 'youtube', '4', 'Four', 'image', 0, 'guest', 'Guest');
-		INSERT INTO playlist_item_votes (room_id, playlist_item_id, user_id) VALUES
-			('a', 'one', 'member'), ('a', 'one', 'guest'), ('b', 'one', 'other');
-		INSERT INTO playback_state (room_id, current_playlist_item_id, is_playing, position_ms, updated_at) VALUES
+	executeFixtures(t, db,
+		"CREATE TEMP TABLE playback_state (LIKE public.playback_state INCLUDING DEFAULTS)",
+		"CREATE TEMP TABLE playlist_items (LIKE public.playlist_items INCLUDING DEFAULTS)",
+		"CREATE TEMP TABLE playlist_item_votes (LIKE public.playlist_item_votes INCLUDING DEFAULTS)",
+		"CREATE TEMP TABLE sessions (LIKE public.sessions INCLUDING DEFAULTS)",
+		"INSERT INTO sessions (id, name) VALUES ('member', 'Current name')",
+		`INSERT INTO playlist_items (
+				id, room_id, source_type, source_id, title, thumbnail_url, duration, added_by, added_by_nickname
+			) VALUES
+				('one', 'a', 'youtube', '1', 'One', 'image', 120, 'member', 'Old name'),
+				('two', 'b', 'soundcloud', '2', 'Two', 'image', 1, 'guest', 'Guest'),
+				('three', 'c', 'disabled', '3', 'Three', 'image', 100, 'guest', 'Guest'),
+				('four', 'd', 'youtube', '4', 'Four', 'image', 0, 'guest', 'Guest')`,
+		`INSERT INTO playlist_item_votes (room_id, playlist_item_id, user_id) VALUES
+			('a', 'one', 'member'), ('a', 'one', 'guest'), ('b', 'one', 'other')`,
+		`INSERT INTO playback_state (room_id, current_playlist_item_id, is_playing, position_ms, updated_at) VALUES
 			('a', 'one', false, 4321, NOW() AT TIME ZONE 'UTC'),
 			('b', 'two', true, 100, (NOW() AT TIME ZONE 'UTC') - INTERVAL '3 seconds'),
 			('c', 'three', false, 0, NOW() AT TIME ZONE 'UTC'),
 			('d', 'four', false, 0, NOW() AT TIME ZONE 'UTC'),
 			('e', 'one', false, 0, NOW() AT TIME ZONE 'UTC'),
-			('f', NULL, false, 0, NOW() AT TIME ZONE 'UTC');
-	`)
-	if err != nil {
-		t.Fatal(err)
-	}
+			('f', NULL, false, 0, NOW() AT TIME ZONE 'UTC')`,
+	)
 	err = c.prepareGetStoredPlaybackStateV2Stmt()
 	if err != nil {
 		t.Fatal(err)

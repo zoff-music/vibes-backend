@@ -6,7 +6,6 @@ import (
 	"os"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/zoff-music/vibes-backend/vibe"
 )
@@ -16,7 +15,6 @@ func TestRoomDetails(t *testing.T) {
 	if url == "" {
 		t.Skip("VIBES_TEST_DATABASE_URL is required for Postgres integration tests")
 	}
-	ctx := t.Context()
 	db, err := sql.Open("pgx", url)
 	if err != nil {
 		t.Fatal(err)
@@ -34,38 +32,33 @@ func TestRoomDetails(t *testing.T) {
 		}
 	})
 	db.SetMaxOpenConns(1)
-	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	_, err = db.ExecContext(cctx, `
-		CREATE TEMP TABLE rooms (LIKE public.rooms INCLUDING DEFAULTS);
-		CREATE TEMP TABLE room_settings (LIKE public.room_settings INCLUDING DEFAULTS);
-		CREATE TEMP TABLE room_users (LIKE public.room_users INCLUDING DEFAULTS);
-		CREATE TEMP TABLE playlist_items (LIKE public.playlist_items INCLUDING DEFAULTS);
-		CREATE TEMP TABLE room_generations (LIKE public.room_generations INCLUDING DEFAULTS);
-		INSERT INTO rooms (id, name, admin_password_hash) VALUES
+	executeFixtures(t, db,
+		"CREATE TEMP TABLE rooms (LIKE public.rooms INCLUDING DEFAULTS)",
+		"CREATE TEMP TABLE room_settings (LIKE public.room_settings INCLUDING DEFAULTS)",
+		"CREATE TEMP TABLE room_users (LIKE public.room_users INCLUDING DEFAULTS)",
+		"CREATE TEMP TABLE playlist_items (LIKE public.playlist_items INCLUDING DEFAULTS)",
+		"CREATE TEMP TABLE room_generations (LIKE public.room_generations INCLUDING DEFAULTS)",
+		`INSERT INTO rooms (id, name, admin_password_hash) VALUES
 			('a', 'Alpha', 'hash'),
 			('b', 'Beta', NULL),
-			('c', 'Gamma', NULL);
-		INSERT INTO room_settings (room_id) VALUES
+			('c', 'Gamma', NULL)`,
+		`INSERT INTO room_settings (room_id) VALUES
 			('a'),
 			('b'),
-			('c');
-		INSERT INTO room_users (id, room_id, is_active_listener, is_cast_receiver, is_admin, admin_password_hash, last_seen_at) VALUES
+			('c')`,
+		`INSERT INTO room_users (id, room_id, is_active_listener, is_cast_receiver, is_admin, admin_password_hash, last_seen_at) VALUES
 			('member', 'a', true, false, true, 'hash', NOW() AT TIME ZONE 'UTC'),
 			('other', 'a', true, false, false, NULL, NOW() AT TIME ZONE 'UTC'),
 			('old', 'a', true, false, false, NULL, (NOW() AT TIME ZONE 'UTC') - INTERVAL '1 minute'),
 			('receiver', 'a', false, true, false, NULL, NOW() AT TIME ZONE 'UTC'),
 			('receiver', 'b', false, true, false, NULL, NOW() AT TIME ZONE 'UTC'),
-			('receiver2', 'b', false, true, false, NULL, NOW() AT TIME ZONE 'UTC');
-		INSERT INTO playlist_items (room_id, source_type, source_id, title, thumbnail_url, duration, added_by) VALUES
+			('receiver2', 'b', false, true, false, NULL, NOW() AT TIME ZONE 'UTC')`,
+		`INSERT INTO playlist_items (room_id, source_type, source_id, title, thumbnail_url, duration, added_by) VALUES
 			('a', 'youtube', 'one', 'One', 'image', 120, 'member'),
 			('a', 'youtube', 'two', 'Two', 'image', 120, 'member'),
 			('a', 'soundcloud', 'three', 'Three', 'image', 120, 'member'),
-			('b', 'disabled', 'four', 'Four', 'image', 120, 'other');
-	`)
-	if err != nil {
-		t.Fatal(err)
-	}
+			('b', 'disabled', 'four', 'Four', 'image', 120, 'other')`,
+	)
 	err = c.prepareGetRoomV2Stmt()
 	if err != nil {
 		t.Fatal(err)

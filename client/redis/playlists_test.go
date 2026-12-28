@@ -19,13 +19,14 @@ func TestMetadataCache(t *testing.T) {
 	if url == "" {
 		t.Skip("VIBES_TEST_REDIS_URL is required for Redis integration tests")
 	}
-	tests := []struct {
+	type testCase struct {
 		name        string
 		force       bool
 		provider    string
 		unavailable bool
 		restriction string
-	}{
+	}
+	tests := []testCase{
 		{name: "duplicates reuse verified metadata", provider: "youtube"},
 		{name: "error report bypasses cached metadata", provider: "youtube", force: true},
 		{name: "providers have separate keys", provider: "soundcloud"},
@@ -138,10 +139,11 @@ func TestMetadataConcurrentClaim(t *testing.T) {
 	if url == "" {
 		t.Skip("VIBES_TEST_REDIS_URL is required for Redis integration tests")
 	}
-	tests := []struct {
+	type testCase struct {
 		name    string
 		workers int
-	}{{name: "one owner across workers", workers: 20}}
+	}
+	tests := []testCase{{name: "one owner across workers", workers: 20}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			pool := &redis.Pool{MaxIdle: 20, MaxActive: 20, Dial: func() (redis.Conn, error) {

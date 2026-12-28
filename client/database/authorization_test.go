@@ -12,12 +12,13 @@ func TestPlaylistAuthorizationConsumption(t *testing.T) {
 	if url == "" {
 		t.Skip("VIBES_TEST_DATABASE_URL is required")
 	}
-	tests := []struct {
+	type testCase struct {
 		name      string
 		source    string
 		lifetime  time.Duration
 		wantToken string
-	}{
+	}
+	tests := []testCase{
 		{"correct playlist", "source", time.Minute, "token"},
 		{"other playlist", "other", time.Minute, ""},
 		{"expired code", "source", -time.Minute, ""},
@@ -28,13 +29,10 @@ func TestPlaylistAuthorizationConsumption(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { db.Close() })
+			closeFixtureDatabase(t, db)
 			db.SetMaxOpenConns(1)
 			ctx := t.Context()
-			_, err = db.ExecContext(ctx, "CREATE TEMP TABLE playlist_authorizations (LIKE public.playlist_authorizations INCLUDING ALL)")
-			if err != nil {
-				t.Fatal(err)
-			}
+			executeFixtures(t, db, "CREATE TEMP TABLE playlist_authorizations (LIKE public.playlist_authorizations INCLUDING ALL)")
 			c := Client{DB: db}
 			err = c.prepareSavePlaylistAuthorizationStmt()
 			if err != nil {

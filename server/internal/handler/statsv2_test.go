@@ -41,13 +41,14 @@ func (f *statsCancellationFixture) CacheStatsV2(_ context.Context, _ vibe.RoomTy
 }
 
 func TestStatsCancellation(t *testing.T) {
-	tests := []struct {
+	type testCase struct {
 		name    string
 		fixture statsCancellationFixture
 		status  int
 		fetches int
 		logged  bool
-	}{
+	}
+	tests := []testCase{
 		{name: "cache cancellation stops database fallback", fixture: statsCancellationFixture{cacheErr: context.Canceled}, status: 499},
 		{name: "database cancellation", fixture: statsCancellationFixture{fetchErr: context.Canceled}, status: 499, fetches: 1},
 		{name: "optional cache write cancellation", fixture: statsCancellationFixture{writeErr: context.Canceled}, status: 200, fetches: 1},

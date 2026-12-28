@@ -1,7 +1,6 @@
 package database
 
 import (
-	"context"
 	"database/sql"
 	"maps"
 	"os"
@@ -18,29 +17,27 @@ func TestChangelogReactions(t *testing.T) {
 	const listener = "7fe8e671-aa9a-4384-bb61-c32c14886aff"
 	const other = "1bf26439-8144-4d12-9ac7-06fa83ee1b8b"
 	current := vibe.ChangelogRelease{Platform: "mobile", Version: "1.0.0"}
-	tests := []struct {
+	type testCase struct {
 		name     string
 		release  vibe.ChangelogRelease
 		userID   string
 		selected string
 		counts   map[string]int64
-	}{
+	}
+	tests := []testCase{
 		{"repeated picks count once and edits replace the previous emoji", current, listener, "👩🏽‍🚀", map[string]int64{"👩🏽‍🚀": 1, "💜": 1}},
 		{"another listener sees their own pick", current, other, "💜", map[string]int64{"👩🏽‍🚀": 1, "💜": 1}},
 		{"the next version starts empty", vibe.ChangelogRelease{Platform: "mobile", Version: "1.0.1"}, listener, "", map[string]int64{}},
 		{"desktop has separate releases", vibe.ChangelogRelease{Platform: "desktop", Version: "1.0.0"}, listener, "", map[string]int64{}},
 	}
-	ctx := context.Background()
+	ctx := t.Context()
 	db, err := sql.Open("pgx", url)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
+	closeFixtureDatabase(t, db)
 	db.SetMaxOpenConns(1)
-	_, err = db.ExecContext(ctx, "CREATE TEMP TABLE changelog_reactions (LIKE public.changelog_reactions INCLUDING ALL)")
-	if err != nil {
-		t.Fatal(err)
-	}
+	executeFixtures(t, db, "CREATE TEMP TABLE changelog_reactions (LIKE public.changelog_reactions INCLUDING ALL)")
 	client := Client{DB: db}
 	err = client.prepareSetChangelogReactionStmt()
 	if err != nil {

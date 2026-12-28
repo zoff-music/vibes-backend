@@ -61,10 +61,11 @@ func TestPlaylistOAuthCallback(t *testing.T) {
 	const verifier = "7332b8c5-2866-4181-9acf-6cc58178d5d5"
 	digest := sha256.Sum256([]byte(verifier))
 	challenge := hex.EncodeToString(digest[:])
-	tests := []struct {
+	type testCase struct {
 		name, provider, source, callbackUser, flow string
 		status                                     int
-	}{
+	}
+	tests := []testCase{
 		{"youtube", "youtube", "PL123", "initiator", "web", http.StatusOK},
 		{"soundcloud", "soundcloud", "https://soundcloud.com/artist/sets/music", "initiator", "native", http.StatusSeeOther},
 		{"different browser", "youtube", "PL123", "other", "web", http.StatusBadRequest},
