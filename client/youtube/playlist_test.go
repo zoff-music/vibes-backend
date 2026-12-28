@@ -55,6 +55,12 @@ func TestPlaylistAuthorization(t *testing.T) {
 			if errors.As(err, &accessError) != tt.wantAccessError || (err == nil) != (tt.status == 200) {
 				t.Fatalf("unexpected error: %v", err)
 			}
+			if tt.wantAccessError {
+				var status internalerror.HTTPStatusCodeError
+				if !errors.As(err, &status) || status.StatusCode != tt.status || err.Error() != "error accessing provider playlist" {
+					t.Fatalf("missing provider status or exposed upstream cause: %v", err)
+				}
+			}
 		})
 	}
 }

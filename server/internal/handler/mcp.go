@@ -147,7 +147,10 @@ func MCPTool(
 				err = jsonv2.Unmarshal(req.Params.Arguments, &args, jsonv2.RejectUnknownMembers(true))
 			}
 			if err != nil {
-				return nil, internalerror.ErrMCPInput{Message: "Invalid arguments for " + string(operation) + ". " + spec.Description}
+				return nil, internalerror.ErrMCPInput{
+					Message: "Invalid arguments for " + string(operation) + ". " + spec.Description,
+					Err:     fmt.Errorf("error validating arguments in MCPTool: %w", err),
+				}
 			}
 		}
 

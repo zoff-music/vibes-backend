@@ -396,7 +396,7 @@ func GetYouTubePlaylistV2(
 				handleError(
 					w,
 					internalerror.ErrorCodeWrapper{
-						Err:        err,
+						Err:        fmt.Errorf("error getting provider playlist: %w", err),
 						StatusCode: http.StatusForbidden,
 						ResponseBody: internalerror.ErrorCodeResponseBody{
 							Error:     code,
@@ -530,7 +530,7 @@ func ResolveSoundCloudPlaylistV2(
 				handleError(
 					w,
 					internalerror.ErrorCodeWrapper{
-						Err:        err,
+						Err:        fmt.Errorf("error resolving provider playlist: %w", err),
 						StatusCode: http.StatusForbidden,
 						ResponseBody: internalerror.ErrorCodeResponseBody{
 							Error:     code,
