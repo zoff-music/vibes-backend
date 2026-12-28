@@ -52,6 +52,10 @@ type AdminAuthResult struct {
 	IsFirstTimeSetup bool
 }
 
+func (a *AdminAuthResult) IsEmpty() bool {
+	return !a.IsAdmin && !a.IsFirstTimeSetup
+}
+
 type SessionPayload struct {
 	UserID string `json:"user_id"`
 	IsNew  bool   `json:"-"`
@@ -67,6 +71,10 @@ type SessionPayload struct {
 	RemoteID     string `json:"remote_id,omitempty"`
 	RemoteRoomID string `json:"remote_room_id,omitempty"`
 	EventOrigin  string `json:"-"`
+}
+
+func (s *SessionPayload) IsEmpty() bool {
+	return s.UserID == ""
 }
 
 const minimumSessionNameLength = 1

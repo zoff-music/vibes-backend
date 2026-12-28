@@ -8,7 +8,6 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
-	"github.com/zoff-music/vibes-backend/internalerror"
 	"io"
 	"log"
 	"mime"
@@ -17,6 +16,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/zoff-music/vibes-backend/internalerror"
 	"github.com/zoff-music/vibes-backend/monitoring/tracing"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel/attribute"
@@ -70,7 +70,10 @@ func (client *HTTPClient) RequestBytes(ctx context.Context, reqData HTTPRequestD
 	}()
 
 	if r.StatusCode >= 400 {
-		resp, _ := io.ReadAll(r.Body)
+		resp, readErr := io.ReadAll(r.Body)
+		if readErr != nil {
+			resp = nil
+		}
 
 		requestURL := redactURLForLog(r.Request.URL)
 		message := fmt.Sprintf("[response body omitted: %d bytes]", len(resp))
@@ -91,9 +94,11 @@ func (client *HTTPClient) RequestBytes(ctx context.Context, reqData HTTPRequestD
 			ResponseBody: resp,
 		}
 
-		// Upstream bodies are untrusted, including any request to propagate them.
-
-		return nil, httpStatusCodeError
+		// Keep the status available for classification, even if the body was incomplete.
+		if readErr != nil {
+			return nil, fmt.Errorf("error reading upstream failure in RequestBytes: %w: %w", httpStatusCodeError, readErr)
+		}
+		return nil, fmt.Errorf("error handling upstream response in RequestBytes: %w", httpStatusCodeError)
 	}
 
 	body, err := io.ReadAll(r.Body)
@@ -130,7 +135,7 @@ func (client *HTTPClient) request(ctx context.Context, reqData HTTPRequestData) 
 	resp, err := client.Do(req)
 	if err != nil {
 		redactedErr := redactHTTPError(err)
-		return resp, fmt.Errorf(
+		return nil, fmt.Errorf(
 			"error making request to %s: %w. Body: %s",
 			redactURLForLog(req.URL),
 			redactedErr,
@@ -306,7 +311,7 @@ func redactHTTPError(err error) error {
 		URL: redactRawURLForLog(urlErr.URL),
 		Err: inner,
 	}
-	return redacted
+	return fmt.Errorf("error sending request to redacted URL: %w", redacted)
 }
 
 func redactRawURLForLog(rawURL string) string {

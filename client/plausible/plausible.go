@@ -44,6 +44,7 @@ func (c *Client) Init(ctx context.Context, cfg *config.Config) error {
 		Timeout:   5 * time.Second,
 		Transport: client.InstrumentedTransport(),
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			// net/http compares this redirect sentinel by identity.
 			return http.ErrUseLastResponse
 		},
 	}}

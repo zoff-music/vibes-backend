@@ -109,17 +109,17 @@ type ListenerConnection struct {
 	Device ListenerDevice
 }
 
-// ClassifyListener uses the authenticated transport first. Browser and device
+// Classify uses the authenticated transport first. Browser and device
 // hints are estimates for display only and must never grant permissions.
-func ClassifyListener(session SessionPayload, agent string) ListenerConnection {
-	connection := ListenerConnection{Client: ListenerUnknown, Device: DeviceUnknown}
+func (connection *ListenerConnection) Classify(session SessionPayload, agent string) {
+	*connection = ListenerConnection{Client: ListenerUnknown, Device: DeviceUnknown}
 	if session.AuthType == "cast" {
 		connection.Client = ListenerCast
-		return connection
+		return
 	}
 	if session.MCP {
 		connection.Client = ListenerMCP
-		return connection
+		return
 	}
 	ua := strings.ToLower(agent)
 	switch {
@@ -157,7 +157,6 @@ func ClassifyListener(session SessionPayload, agent string) ListenerConnection {
 	case strings.HasPrefix(ua, "mozilla/"):
 		connection.Client = ListenerWeb
 	}
-	return connection
 }
 
 type AdminListener struct {

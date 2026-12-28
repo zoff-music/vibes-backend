@@ -27,7 +27,8 @@ func TestClassifyListener(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := ClassifyListener(tt.session, tt.agent)
+			got := ListenerConnection{Client: ListenerDesktop, Device: DeviceLinux}
+			got.Classify(tt.session, tt.agent)
 			if got.Client != tt.client || got.Device != tt.device {
 				t.Fatalf("unexpected connection: %+v", got)
 			}

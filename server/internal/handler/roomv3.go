@@ -1122,7 +1122,7 @@ func RoomEventsV3(
 		participantRegistered := false
 		listener := vibe.ListenerConnection{Client: vibe.ListenerUnknown, Device: vibe.DeviceUnknown}
 		if ok {
-			listener = vibe.ClassifyListener(*session, r.UserAgent())
+			listener.Classify(*session, r.UserAgent())
 		}
 
 		// Register signed sessions before reading the initial listener snapshot.

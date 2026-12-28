@@ -14,8 +14,12 @@ type Restriction struct {
 	BannedAt   int64  `json:"bannedAt"`
 }
 
+func (r *Restriction) IsEmpty() bool {
+	return r.UserID == ""
+}
+
 func (r Restriction) Redact(m *RoomMessage) {
-	if m.Kind != MessageKindChat || m.UserID != r.UserID {
+	if r.IsEmpty() || m.Kind != MessageKindChat || m.UserID != r.UserID {
 		return
 	}
 	if m.CreatedAt <= r.RedactedAt || r.Action == "ban" || r.Action == "timeout" && m.CreatedAt < r.ExpiresAt {
