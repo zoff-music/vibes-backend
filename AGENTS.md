@@ -32,105 +32,34 @@ Non-negotiable conventions. Follow strictly.
 
 ## File Layout
 
-```
-client/                    # External integrations
-├── database/              # PostgreSQL client
-│   ├── database.go        # Client struct and Init
-│   ├── rooms.go           # Room operations
-│   ├── songs.go           # Queue operations
-│   ├── playback.go        # Playback state operations
-│   ├── participants.go    # User session operations
-│   ├── skip.go            # Skip voting operations
-│   ├── users.go           # User management
-│   └── authorization.go   # OAuth token operations
-├── youtube/               # YouTube API
-│   ├── youtube.go         # Client struct and Init
-│   ├── search.go          # Search method
-│   ├── track.go           # GetTrack method
-│   └── authorization.go   # OAuth flow
-├── soundcloud/            # SoundCloud API
-│   ├── soundcloud.go      # Client struct and Init
-│   ├── search.go          # Search method
-│   ├── track.go           # GetTrack method
-│   └── authorization.go   # OAuth flow
-└── redis/                 # Cache, rate limiting, and SSE event streams
-
-server/
-├── server.go              # Client init, route wiring
-├── router.go              # Route definitions
-├── internal/event/        # App-event dispatcher and wiring
-└── internal/handler/      # HTTP and scheduled app-event handlers
-    ├── rooms.go           # Room CRUD operations
-    ├── songs.go           # Queue management
-    ├── playback.go        # Playback control
-    ├── skip.go            # Skip voting
-    ├── search.go          # Music search (all providers)
-    ├── track.go           # Track details (all providers)
-    ├── authorization.go   # OAuth flows
-    ├── events.go          # SSE endpoint
-    ├── config.go          # Provider configuration
-    ├── healthz.go         # Health check
-    └── error.go           # Error handling utilities
-
-vibe/                      # ALL domain types & interfaces
-├── rooms.go               # Room, RoomSettings types & interfaces
-├── songs.go               # Song, AddSongRequest types & interfaces
-├── playback.go            # PlaybackState, RoomAction types & interfaces
-├── events.go              # SSE event types & interfaces
-├── participants.go        # Participant, RoomUser types & interfaces
-├── skip.go                # Skip voting interfaces
-├── users.go               # User management interfaces
-├── sessions.go            # Session types & interfaces
-├── search.go              # Search result types & interfaces
-├── token.go               # OAuth token types & interfaces
-├── authorization.go       # OAuth types & interfaces
-└── permissions.go         # Permission checking interfaces
-```
+- `cmd/server` starts the process. Load environment settings in `config.Config`.
+- `server/server.go` constructs clients and manages their lifetime. Register HTTP routes in `server/router.go` and scheduled events in `server/internal/event/event.go`.
+- `server/internal/middleware` establishes the request context and enforces authentication. Keep HTTP and scheduled handlers in `server/internal/handler` grouped by feature and API version.
+- `vibe/` holds domain types, shared payloads and narrow interfaces.
+- `client/database/database.go` contains the PostgreSQL client and initialization. Keep operations, prepared statements and row mapping together in the matching feature file.
+- `client/redis` handles caches, events, rate limits and short-lived coordination.
+- External integrations live under `client/`, including `youtube`, `soundcloud`, `gemini`, `jev`, `plausible` and `zoff`.
 
 ## Handler Pattern
 
-Handlers are functions returning `http.HandlerFunc`. Dependencies injected as interfaces.
+HTTP handlers return `http.HandlerFunc`. Inject each dependency once through the narrowest matching domain interface. Keep the control flow, event construction, marshaling and response writes inline. See `GetRoomV2` in [roomv2.go](server/internal/handler/roomv2.go).
 
-**IMPORTANT:** Do NOT create helper functions for broadcasting multiple updates (e.g. `broadcastUpdates`). Instead, use `notifier.NotifyRoomUpdates` which takes a slice of events.
+Use `mux.Vars(r)` for path parameters. Format every `handleError` call with one argument per line and return immediately.
 
 ```go
-func GetRoom(rf vibe.RoomFetcher) http.HandlerFunc {
-    return func(w http.ResponseWriter, r *http.Request) {
-        ctx := r.Context()
-        // NO tracing here - middleware handles it
-
-        // Path params via gorilla/mux
-        vars := mux.Vars(r)
-        id := vars["id"]
-
-        // Get session from middleware
-        session, ok := helper.GetSessionFromContext(ctx)
-        if !ok || session.UserID == "" {
-            handleError(w, fmt.Errorf("unauthorized"), 
-                http.StatusUnauthorized, false)
-            return
-        }
-
-        room, err := rf.GetRoom(ctx, id, session.UserID)
-        if err != nil {
-            handleError(w, fmt.Errorf("error getting room: %w", err), 
-                http.StatusInternalServerError, true)
-            return
-        }
-
-        body, err := json.Marshal(room)
-        if err != nil {
-            handleError(w, fmt.Errorf("error marshaling room: %w", err), 
-                http.StatusInternalServerError, true)
-            return
-        }
-
-        w.Header().Set("Content-Type", "application/json")
-        w.WriteHeader(http.StatusOK)
-        w.Write(body)
-    }
+room, err := db.GetRoomV2(ctx, roomID, session.UserID)
+if err != nil {
+    handleError(
+        w,
+        fmt.Errorf("error fetching room: %w", err),
+        http.StatusInternalServerError,
+        true,
+    )
+    return
 }
 ```
+
+Set `Content-Type` before writing JSON. Check write errors. Once the response has started, stop on failure without attempting another response.
 
 ## Data ownership
 
@@ -140,84 +69,52 @@ func GetRoom(rf vibe.RoomFetcher) http.HandlerFunc {
 
 ## Database Pattern
 
-**No transactions** - each query must be atomic (single statement).
+Every query must be a single atomic prepared statement. Do not manage transactions in Go. Follow the one-to-one naming used by `ResolveRoom` in [rooms.go](client/database/rooms.go).
 
-Prepared statements with 1:1 naming:
-- `prepareXStmt()` → prepares `XStatement`
-- `X()` → executes `XStatement`
+- `prepareXStmt()` prepares `XStatement`. Register it during initialization and close it during shutdown.
+- `X()` executes `XStatement` using `QueryRowContext`, `QueryContext` or `ExecContext`. Always use the local five-second timeout shown below.
+- Use PostgreSQL parameters such as `$1`, sequential table aliases beginning with `a`, and CTE names ending in `_q`. Avoid shadowing outer aliases in correlated subqueries.
+- Guard multi-pod worker claims against concurrent processing, for example with `FOR UPDATE SKIP LOCKED`.
+- Handle empty lookups with a non-nil empty result and `IsEmpty()`. For a worker with no work, use the expected non-recoverable error from the critical rules.
 
 ```go
-func (c *Client) prepareGetRoomStmt() error {
-    stmt, err := c.DB.Prepare(`
-        SELECT r.id, r.name, r.mode, r.admin_password_hash, r.created_at,
-               rs.skip_allowed, rs.democratic_skip, rs.skip_vote_threshold,
-               rs.max_continuous_adds, rs.remove_on_play, rs.allow_duplicates,
-               COALESCE(COUNT(ru.id), 0) as user_count
-        FROM rooms r
-        LEFT JOIN room_settings rs ON r.id = rs.room_id
-        LEFT JOIN room_users ru ON r.id = ru.room_id AND ru.last_seen_at > (NOW() AT TIME ZONE 'UTC') - INTERVAL '15 seconds'
-        WHERE r.id = $1
-        GROUP BY r.id
-    `)
-    if err != nil {
-        return fmt.Errorf("error preparing GetRoomStatement: %w", err)
-    }
-    c.GetRoomStatement = stmt
-    return nil
-}
-
-func (c *Client) GetRoom(ctx context.Context, id string, userID string) (*vibe.Room, error) {
-    span, ctx := opentracing.StartSpanFromContext(ctx, "GetRoom")
-    defer span.Finish()
-
+func (c *Client) ResolveRoom(ctx context.Context, lookup vibe.RoomNameLookup) (*vibe.RoomResolution, error) {
+    span, ctx := tracing.StartSpanFromContext(ctx, "ResolveRoom")
+    defer span.End()
     cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
     defer cancel()
 
-    row := c.GetRoomStatement.QueryRowContext(cctx, id)
-    
-    var room vibe.Room
-    var adminPasswordHash sql.NullString
-    // ... scan into room struct
-    
-    if err := row.Scan(&room.ID, &room.Name, /* ... */); err != nil {
+    row := c.ResolveRoomStatement.QueryRowContext(cctx, lookup.Name, lookup.EncodedID, lookup.LegacyID)
+    var resolution vibe.RoomResolution
+    err := row.Scan(&resolution.ID)
+    if err != nil {
         if errors.Is(err, sql.ErrNoRows) {
-            return &vibe.Room{}, nil // Return empty room, not nil
+            return &vibe.RoomResolution{}, nil
         }
-        return nil, fmt.Errorf("error scanning room: %w", err)
+        return nil, fmt.Errorf("error resolving room: %w", err)
     }
-
-    // Check if user is admin
-    room.IsAdmin = c.isUserAdmin(ctx, id, userID, adminPasswordHash.String)
-    room.UserID = userID
-    
-    return &room, nil
-}
-```
-
-**sql.ErrNoRows handling:** Return empty struct + nil, provide `IsEmpty()` method.
-
-```go
-func (r *Room) IsEmpty() bool {
-    return r.ID == ""
+    return &resolution, nil
 }
 ```
 
 ## Session Management
 
-Sessions are managed via middleware and stored in context:
+Use the verified session provided by middleware. Require a valid identity for protected actions.
 
 ```go
-// Get session from context
 session, ok := helper.GetSessionFromContext(ctx)
-if !ok || session.UserID == "" {
-    handleError(w, fmt.Errorf("unauthorized"), 
-        http.StatusUnauthorized, false)
+if !ok || session.IsEmpty() {
+    handleError(
+        w,
+        fmt.Errorf("error unauthorized: missing session"),
+        http.StatusUnauthorized,
+        false,
+    )
     return
 }
-
-userID := session.UserID
-isAdmin := session.IsAdmin // If available
 ```
+
+Keep room privileges separate from dashboard permissions. Check current permissions in PostgreSQL through the appropriate middleware and client interfaces. Never authorize from a display name, client label, device estimate or cached response.
 
 ## Room Modes
 
@@ -235,116 +132,15 @@ isAdmin := session.IsAdmin // If available
 
 ## Skip Logic Implementation
 
-```go
-func (c *Client) SkipSong(ctx context.Context, roomID, userID string, isAdmin bool) (*vibe.PlaybackState, error) {
-    // 1. Get room to check permissions and mode
-    room, err := c.GetRoom(ctx, roomID, userID)
-    if err != nil {
-        return nil, fmt.Errorf("failed to fetch room: %w", err)
-    }
-
-    isHost := room.HostID == userID
-
-    // 2. Check if skipping is allowed
-    if !room.Settings.SkipAllowed && !isHost && !isAdmin {
-        return nil, fmt.Errorf("skipping is disabled in this room")
-    }
-
-    // 3. Check host mode restrictions
-    if room.Mode == vibe.RoomModeHost && !isHost && !isAdmin {
-        return nil, fmt.Errorf("only hosts can skip in host mode")
-    }
-
-    // 4. Determine if this should be a forced skip
-    shouldForce := isHost || isAdmin || !room.Settings.DemocraticSkip
-
-    if shouldForce {
-        return c.skipTrack(ctx, roomID)
-    }
-
-    // 5. Handle vote skip
-    return c.handleVoteSkip(ctx, roomID, userID)
-}
-```
+Check skip permissions and host mode before deciding whether to vote or advance playback. Use the room's `SkipAllowed` and `DemocraticSkip` settings and the verified host and admin status. See `SkipPlaylistItem` in [skip.go](client/database/skip.go) and `RequiresSkipVote` in [skipv2.go](vibe/skipv2.go).
 
 ## SSE Event Broadcasting
 
-Use `NotifyRoomUpdates` for multiple events:
-
-```go
-events := []vibe.RoomEvent{
-    {
-        Type:    vibe.PlaybackUpdate,
-        Payload: playbackData,
-        UserID:  userID,
-    },
-    {
-        Type:    vibe.SongRemoved,
-        Payload: songData,
-        UserID:  userID,
-    },
-}
-
-err = notifier.NotifyRoomUpdates(ctx, roomID, events)
-if err != nil {
-    log.Printf("failed to notify room updates: %v", err)
-}
-```
+Build the events inline. Use the versioned batch notifier for multiple updates. Do not create broadcast helpers. For V3, pass a slice of `vibe.RoomEventV3` to `notifier.NotifyRoomUpdatesV3`. Preserve event origins so remote controllers avoid self-echo and remain separate from listeners. Check the notification error.
 
 ## OAuth Flow Implementation
 
-```go
-// Start OAuth flow
-func Authorize(db vibe.AuthTokenCreator, client vibe.OAuthClient) http.HandlerFunc {
-    return func(w http.ResponseWriter, r *http.Request) {
-        // Generate state token
-        state := generateStateToken()
-        
-        // Store state in database
-        err := db.CreateAuthToken(ctx, userID, provider, "", state, time.Now().Add(10*time.Minute))
-        
-        // Redirect to provider
-        authURL := client.GetAuthURL(state)
-        http.Redirect(w, r, authURL, http.StatusFound)
-    }
-}
-
-// Handle OAuth callback
-func OAuthCallback(db vibe.AccessTokenCreator, client vibe.OAuthClient, provider string) http.HandlerFunc {
-    return func(w http.ResponseWriter, r *http.Request) {
-        code := r.URL.Query().Get("code")
-        state := r.URL.Query().Get("state")
-        
-        // Verify state token
-        authToken, err := db.GetAuthToken(ctx, userID, provider)
-        if err != nil || authToken.State != state {
-            handleError(w, fmt.Errorf("invalid state"), http.StatusBadRequest, false)
-            return
-        }
-        
-        // Exchange code for access token
-        token, err := client.ExchangeCodeForToken(ctx, code)
-        if err != nil {
-            handleError(w, fmt.Errorf("error exchanging code: %w", err), 
-                http.StatusInternalServerError, true)
-            return
-        }
-        
-        // Store access token
-        err = db.UpsertAccessToken(ctx, userID, provider, token)
-        if err != nil {
-            handleError(w, fmt.Errorf("error storing token: %w", err), 
-                http.StatusInternalServerError, true)
-            return
-        }
-        
-        // Return success page with postMessage
-        w.Header().Set("Content-Type", "text/html")
-        w.WriteHeader(http.StatusOK)
-        w.Write([]byte(`<script>window.parent.postMessage({type: 'auth_success', provider: '` + provider + `'}, '*');</script>`))
-    }
-}
-```
+Keep `Authorize`, `OAuthCallback` and `GetToken` in [authorization.go](server/internal/handler/authorization.go). Bind expiring state to the initiating browser session and provider in PostgreSQL. Validate and consume it once before exchanging a code through the provider client. Persist the resulting authorization in PostgreSQL. Keep credentials out of logs and error responses.
 
 ## Tracing
 
@@ -354,8 +150,8 @@ scheduled event `Handle` methods (the `AppEvent` dispatcher traces each bounded
 handler invocation):
 
 ```go
-span, ctx := opentracing.StartSpanFromContext(ctx, "MethodName")
-defer span.Finish()
+span, ctx := tracing.StartSpanFromContext(ctx, "MethodName")
+defer span.End()
 ```
 
 Do not wrap an unbounded listener loop in a span. A span must describe bounded
@@ -409,43 +205,35 @@ if err := doThing(); err != nil { }
 
 ## Common Interface Patterns
 
+Compose capabilities in `vibe/` and inject only the methods the handler uses. A worker processes one claimed unit per call.
+
 ```go
-// Single operations
-type RoomFetcher interface {
-    GetRoom(ctx context.Context, roomID string, userID string) (*Room, error)
+type RoomV2Fetcher interface {
+    GetRoomV2(ctx context.Context, roomID string, userID string) (*RoomV2, error)
 }
 
-type SongAdder interface {
-    AddSong(ctx context.Context, roomID string, userID string, req AddSongRequest) (*Song, error)
+type RoomV2SettingsUpdater interface {
+    RoomV2Fetcher
+    UpdateRoomV2(ctx context.Context, room *RoomV2) (*RoomV2, error)
+    SessionProfileFetcherCreator
 }
 
-// Combined operations
-type RoomGetterUpdater interface {
-    GetRoom(ctx context.Context, roomID string, userID string) (*Room, error)
-    UpdateRoomSettings(ctx context.Context, roomID string, userID string, settings RoomSettings) error
-}
-
-// Background processing
-type ExpiredPlaybackProcessor interface {
-    ProcessNextExpiredPlayback(ctx context.Context) (*PlaybackState, error)
+type ExpiredPlaybackPlaylistItemFetcher interface {
+    PlaylistItemPositionFetcher
+    ProcessNextExpiredPlaybackV2(ctx context.Context) (*PlaybackAdvanceV2, error)
 }
 ```
+
+## Tests
+
+Use a named case type, a `tests := []testCase{...}` table and a `for _, tt := range tests` loop with `t.Run(tt.name, ...)` for all tests, including single-case smoke tests. Run focused tests and the relevant Makefile targets. Exercise database changes against PostgreSQL with the matching migrations.
 
 ## Environment Variables
 
-Backend uses these environment variables:
+Read [config.go](config/config.go) for the complete list and defaults. Pass settings through `config.Config`. Existing environment values take precedence over optional `.env` files. Missing files are allowed. Invalid or unreadable files fail startup without logging their contents.
 
-```bash
-# Required
-PORT=8080
-DATABASE_URL=postgres://localhost/vibes
-YOUTUBE_API_KEY=your-youtube-api-key
-
-# Optional OAuth
-SOUNDCLOUD_CLIENT_ID=your-soundcloud-client-id
-SOUNDCLOUD_CLIENT_SECRET=your-soundcloud-client-secret
-
-# Optional
-LOG_LEVEL=info
-CORS_ORIGINS=https://localhost,https://yourdomain.com
-```
+- Configure `DATABASE_URL`, `REDIS_URL` and a random `COOKIE_SECRET` of at least 32 bytes.
+- Provider initialization requires `YOUTUBE_API_KEY`, `GEMINI_API_KEY` and `JEV_API_KEY`.
+- Set `ADMIN_PASSWORD_PEPPER` to enable the admin API. Set `CAST_TOKEN_SECRET` to at least 32 random bytes when enabling Cast tokens.
+- OAuth settings include `SOUNDCLOUD_CLIENT_ID`, `SOUNDCLOUD_CLIENT_SECRET`, `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET` and the corresponding redirect URIs.
+- Runtime settings include `PORT`, `INTERNAL_PORT`, `CORS_ALLOWED_ORIGINS` and `DEBUG`.
