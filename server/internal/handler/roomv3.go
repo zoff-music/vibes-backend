@@ -945,6 +945,7 @@ func GetItemsV3(db vibe.ItemsV3Fetcher) http.HandlerFunc {
 //	@Produce	text/event-stream
 //
 // @Param lastEventId query string false "Last received stream cursor; used when Last-Event-ID is absent"
+// @Param client query string false "Listening client for admin display" Enums(web,mobile,desktop,tv,embed)
 // @Param playlist query string false "Queue events. Full sends snapshots and item deltas. Changes sends playlist_changed with true instead. None omits queue events." Enums(full,changes,none)
 // @Param members query boolean false "Set false to omit member profiles while retaining listener counts."
 // @Param Last-Event-ID header string false "Last received stream cursor"
@@ -1120,6 +1121,11 @@ func RoomEventsV3(
 		flusher.Flush()
 
 		participantRegistered := false
+		client := vibe.ListenerUnknown
+		if ok {
+			client = vibe.ListenerClientForStream(*session, query.Get("client"), r.UserAgent())
+		}
+		var refreshClient time.Time
 
 		// Register signed sessions before reading the initial listener snapshot.
 		// New cookie-less connections must survive one heartbeat before they
@@ -1144,6 +1150,13 @@ func RoomEventsV3(
 					break
 				}
 				participantRegistered = true
+				if !isCastReceiver && time.Now().After(refreshClient) {
+					refreshClient = time.Now().Add(time.Minute)
+					err = events.CacheListenerClient(ctx, roomID, userID, client)
+					if err != nil && ctx.Err() == nil {
+						log.Printf("error caching listener client: %v", err)
+					}
+				}
 			}
 
 			defer func() {
@@ -1396,6 +1409,13 @@ func RoomEventsV3(
 				}
 
 				participantRegistered = true
+				if !isCastReceiver && time.Now().After(refreshClient) {
+					refreshClient = time.Now().Add(time.Minute)
+					err = events.CacheListenerClient(ctx, roomID, userID, client)
+					if err != nil && ctx.Err() == nil {
+						log.Printf("error caching listener client: %v", err)
+					}
+				}
 				counts, err := state.GetRoomPresence(ctx, roomID, 15*time.Second)
 				if err != nil {
 					log.Printf("error fetching active listener count on heartbeat: %v", err)

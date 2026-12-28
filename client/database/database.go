@@ -167,6 +167,7 @@ type Client struct {
 
 	// Listener usage statements
 	CreateListenerUsageStatement        *sql.Stmt
+	ListAdminListenersStatement         *sql.Stmt
 	ListAdminListenerUsageStatement     *sql.Stmt
 	ListAdminRoomListenerUsageStatement *sql.Stmt
 
@@ -261,6 +262,7 @@ func (c *Client) Init(ctx context.Context, cfg *config.Config) error {
 		c.prepareListAdminMessageUsageStmt,
 		// Listener usage statements
 		c.prepareCreateListenerUsageStmt,
+		c.prepareListAdminListenersStmt,
 		c.prepareListAdminListenerUsageStmt,
 		c.prepareListAdminRoomListenerUsageStmt,
 		// Room generation statements
@@ -478,6 +480,7 @@ func (c *Client) Close() error {
 		c.CreateMessageUsageStatement,
 		c.ListAdminMessageUsageStatement,
 		c.CreateListenerUsageStatement,
+		c.ListAdminListenersStatement,
 		c.ListAdminListenerUsageStatement,
 		c.ListAdminRoomListenerUsageStatement,
 		c.CreateRemoteControlV2Statement,
