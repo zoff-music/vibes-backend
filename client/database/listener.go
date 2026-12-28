@@ -146,7 +146,7 @@ func (c *Client) ListAdminListenerUsage(
 			err,
 		)
 	}
-	defer rows.Close()
+	defer closeRows(rows)
 
 	points := make([]vibe.ListenerUsagePoint, 0)
 	for rows.Next() {
@@ -260,7 +260,7 @@ func (c *Client) ListAdminRoomListenerUsage(ctx context.Context) ([]vibe.RoomLis
 		return nil, fmt.Errorf("error querying room listener usage: %w", err)
 	}
 
-	defer rows.Close()
+	defer closeRows(rows)
 
 	points := make([]vibe.RoomListenerUsagePoint, 0)
 	for rows.Next() {

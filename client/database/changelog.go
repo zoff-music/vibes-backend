@@ -33,7 +33,7 @@ func (c *Client) GetChangelogReactions(ctx context.Context, release vibe.Changel
 	if err != nil {
 		return nil, fmt.Errorf("error getting changelog reactions: %w", err)
 	}
-	defer rows.Close()
+	defer closeRows(rows)
 	result := vibe.ChangelogReactions{Counts: make(map[string]int64)}
 	for rows.Next() {
 		var emoji string

@@ -64,7 +64,7 @@ func (c *Client) GetNextRoomNameReview(ctx context.Context) (*vibe.RoomNameRevie
 	if err != nil {
 		return nil, fmt.Errorf("error querying room name review: %w", err)
 	}
-	defer rows.Close()
+	defer closeRows(rows)
 
 	review := &vibe.RoomNameReview{}
 	for rows.Next() {

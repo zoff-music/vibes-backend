@@ -69,7 +69,7 @@ func (c *Client) GetAuthProviders(ctx context.Context, userID string) ([]string,
 		return nil, fmt.Errorf("error in db: get auth providers: %w", err)
 	}
 
-	defer rows.Close()
+	defer closeRows(rows)
 
 	var providers []string
 	for rows.Next() {

@@ -1306,7 +1306,7 @@ func (c *Client) SearchPublicRoomsV3(
 		return nil, fmt.Errorf("error searching public rooms: %w", err)
 	}
 
-	defer rows.Close()
+	defer closeRows(rows)
 
 	result := &vibe.PublicRoomResultV3{
 		Rooms: []vibe.PublicRoomV3{},

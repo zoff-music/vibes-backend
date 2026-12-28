@@ -112,7 +112,7 @@ func (c *Client) GetRoomPresence(ctx context.Context, roomID string, activeWithi
 	if err != nil {
 		return nil, fmt.Errorf("error querying room presence: %w", err)
 	}
-	defer rows.Close()
+	defer closeRows(rows)
 
 	presence := vibe.RoomPresence{Members: make([]vibe.RoomMember, 0)}
 	for rows.Next() {
@@ -268,7 +268,7 @@ func (c *Client) GetActiveParticipants(ctx context.Context, roomID string, activ
 	if err != nil {
 		return nil, fmt.Errorf("error querying active participants: %w", err)
 	}
-	defer rows.Close()
+	defer closeRows(rows)
 
 	var participants []vibe.Participant
 	for rows.Next() {

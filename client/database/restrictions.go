@@ -140,7 +140,7 @@ func (c *Client) ListRoomRestrictions(ctx context.Context, roomID string) ([]vib
 	if err != nil {
 		return nil, fmt.Errorf("error querying ListRoomRestrictions: %w", err)
 	}
-	defer rows.Close()
+	defer closeRows(rows)
 	items := make([]vibe.Restriction, 0)
 	for rows.Next() {
 		var item vibe.Restriction

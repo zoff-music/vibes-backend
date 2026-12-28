@@ -811,7 +811,7 @@ func (c *Client) ApplyProviderMetadata(
 	if err != nil {
 		return nil, fmt.Errorf("error applying source metadata: %w", err)
 	}
-	defer rows.Close()
+	defer closeRows(rows)
 	result := &vibe.MetadataAffectedRooms{}
 	for rows.Next() {
 		var roomID string
@@ -1104,7 +1104,7 @@ func (c *Client) GetPlaylistItems(ctx context.Context, roomID string) ([]vibe.Pl
 	if err != nil {
 		return nil, fmt.Errorf("error fetching playlistItems: %w", err)
 	}
-	defer rows.Close()
+	defer closeRows(rows)
 
 	playlistItems := []vibe.PlaylistItem{}
 	for rows.Next() {

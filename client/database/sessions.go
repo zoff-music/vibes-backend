@@ -205,7 +205,7 @@ func (c *Client) GetSessionRooms(ctx context.Context, userID string) ([]vibe.Ses
 		return nil, fmt.Errorf("error querying GetSessionRooms: %w", err)
 	}
 
-	defer rows.Close()
+	defer closeRows(rows)
 
 	rooms := []vibe.SessionRoom{}
 	for rows.Next() {

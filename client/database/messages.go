@@ -94,7 +94,7 @@ func (c *Client) ListAdminMessageUsage(ctx context.Context, roomID string) (*vib
 		return nil, fmt.Errorf("error querying usage in ListAdminMessageUsage: %w", err)
 	}
 
-	defer rows.Close()
+	defer closeRows(rows)
 
 	usage := &vibe.AdminMessageUsage{
 		RoomPoints:  make([]vibe.MessageUsagePoint, 0),

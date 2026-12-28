@@ -28,7 +28,7 @@ func (c *Client) GetCachedStatsV2(ctx context.Context, roomType vibe.RoomType) (
 	if err != nil {
 		return nil, fmt.Errorf("error getting redis connection in GetCachedStatsV2: %w", err)
 	}
-	defer connection.Close()
+	defer closeConnection(connection)
 
 	body, err := redis.Bytes(
 		redis.DoContext(connection, cctx, "GET", c.statsV2CacheKey(roomType)),
@@ -64,7 +64,7 @@ func (c *Client) CacheStatsV2(ctx context.Context, roomType vibe.RoomType, stats
 	if err != nil {
 		return fmt.Errorf("error getting redis connection in CacheStatsV2: %w", err)
 	}
-	defer connection.Close()
+	defer closeConnection(connection)
 
 	body, err := json.Marshal(stats)
 	if err != nil {

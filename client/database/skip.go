@@ -39,7 +39,7 @@ func (c *Client) GetSkipVotes(ctx context.Context, roomID, playlistItemID string
 	if err != nil {
 		return nil, fmt.Errorf("error fetching skip votes: %w", err)
 	}
-	defer rows.Close()
+	defer closeRows(rows)
 
 	var votes []vibe.SkipVote
 	for rows.Next() {

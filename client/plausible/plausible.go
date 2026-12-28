@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"time"
@@ -72,7 +73,12 @@ func (c *Client) CreateAnalyticsEvent(ctx context.Context, event vibe.AnalyticsE
 	if err != nil {
 		return nil, fmt.Errorf("error forwarding analytics event: %w", err)
 	}
-	defer response.Body.Close()
+	defer func() {
+		err := response.Body.Close()
+		if err != nil {
+			log.Printf("error closing analytics response: %v", err)
+		}
+	}()
 	_, err = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
 	if err != nil {
 		return nil, fmt.Errorf("error reading analytics response: %w", err)

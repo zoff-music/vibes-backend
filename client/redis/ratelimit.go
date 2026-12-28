@@ -22,7 +22,7 @@ func (c *Client) CheckRateLimit(ctx context.Context, request vibe.RateLimitReque
 	if err != nil {
 		return nil, fmt.Errorf("error getting redis connection: %w", err)
 	}
-	defer connection.Close()
+	defer closeConnection(connection)
 
 	identityKey := c.getKeyWithPrefix(fmt.Sprintf("ratelimit:identity:{%s}:%s", request.IdentityHash, request.RouteName))
 	ipKey := c.getKeyWithPrefix(fmt.Sprintf("ratelimit:ip:{%s}:%s", request.IPIdentityHash, request.RouteName))

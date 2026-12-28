@@ -65,11 +65,21 @@ func (s *Server) Create(ctx context.Context, config *config.Config) error {
 		return fmt.Errorf("error initializing redis client: %w", err)
 	}
 
+	s.Redis = &redisClient
+	initialized := false
+	defer func() {
+		if !initialized {
+			s.shutdown(context.WithoutCancel(ctx))
+		}
+	}()
+
 	var dbClient database.Client
 	err = dbClient.Init(ctx, config)
 	if err != nil {
 		return fmt.Errorf("error initializing database client: %w", err)
 	}
+
+	s.DB = &dbClient
 
 	var youtubeClient youtube.Client
 	err = youtubeClient.Init(ctx, config)
@@ -111,8 +121,6 @@ func (s *Server) Create(ctx context.Context, config *config.Config) error {
 	s.Zoff = &zoffClient
 	s.Plausible = &plausibleClient
 	s.Config = config
-	s.DB = &dbClient
-	s.Redis = &redisClient
 	s.YouTube = &youtubeClient
 	s.SoundCloud = &soundcloudClient
 	s.Gemini = &geminiClient
@@ -134,6 +142,7 @@ func (s *Server) Create(ctx context.Context, config *config.Config) error {
 
 	s.setupRoutes()
 	s.setupInternalRoutes()
+	initialized = true
 
 	return nil
 }
@@ -149,11 +158,10 @@ func (s *Server) Serve(ctx context.Context, errc chan<- error) {
 
 	closer, err := tracing.Init(s.Config)
 	if err != nil {
+		s.shutdown(context.WithoutCancel(ctx))
 		errc <- fmt.Errorf("error initializing tracing: %w", err)
 		return
 	}
-
-	defer closer.Close()
 
 	s.HTTP.BaseContext = func(_ net.Listener) context.Context {
 		return ctx
@@ -200,6 +208,10 @@ func (s *Server) Serve(ctx context.Context, errc chan<- error) {
 	// Forced HTTP closure stops connections, not handler cleanup.
 	s.requests.Wait()
 	s.shutdown(context.Background())
+	err = closer.Close()
+	if err != nil {
+		log.Printf("error shutting down tracing in Serve: %v", err)
+	}
 
 	errc <- serveErr
 }

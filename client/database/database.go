@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -518,4 +519,13 @@ func (c *Client) Close() error {
 	}
 
 	return nil
+}
+
+// Close on early scan failures as well as normal exhaustion. Each query also
+// checks Rows.Err after iteration so driver errors reach the caller.
+func closeRows(rows *sql.Rows) {
+	err := rows.Close()
+	if err != nil {
+		log.Printf("error closing database rows: %v", err)
+	}
 }

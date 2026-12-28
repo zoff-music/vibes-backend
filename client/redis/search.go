@@ -87,7 +87,7 @@ func (c *Client) claimSearch(ctx context.Context, key string, token string) (*vi
 	if err != nil {
 		return nil, fmt.Errorf("error getting redis connection in ClaimSearch: %w", err)
 	}
-	defer connection.Close()
+	defer closeConnection(connection)
 
 	_, err = redis.String(redis.DoContext(connection, cctx, "SET", c.getKeyWithPrefix("search-claim:"+key), token, "NX", "EX", 60))
 	if errors.Is(err, redis.ErrNil) {
@@ -120,7 +120,7 @@ func (c *Client) ReleaseSearch(ctx context.Context, claim vibe.SearchClaim) erro
 	if err != nil {
 		return fmt.Errorf("error getting redis connection in ReleaseSearch: %w", err)
 	}
-	defer connection.Close()
+	defer closeConnection(connection)
 
 	_, err = redis.DoContext(connection, cctx, "DELEX", c.getKeyWithPrefix("search-claim:"+claim.Key), "IFEQ", claim.Token)
 	if err != nil {
@@ -175,7 +175,7 @@ func (c *Client) getProviderSearches(ctx context.Context, source string, queries
 	if err != nil {
 		return nil, fmt.Errorf("error getting redis connection in GetCachedProviderSearches: %w", err)
 	}
-	defer connection.Close()
+	defer closeConnection(connection)
 
 	keys := make(redis.Args, 0, len(queries))
 	cachedQueries := make([]string, 0, len(queries))
@@ -242,7 +242,7 @@ func (c *Client) CacheProviderSearches(
 	if err != nil {
 		return fmt.Errorf("error getting redis connection in CacheProviderSearches: %w", err)
 	}
-	defer connection.Close()
+	defer closeConnection(connection)
 
 	commandCount := 0
 	for _, search := range searches {
@@ -334,7 +334,7 @@ func (c *Client) GetCachedProviderItems(
 	if err != nil {
 		return nil, fmt.Errorf("error getting redis connection in GetCachedProviderItems: %w", err)
 	}
-	defer connection.Close()
+	defer closeConnection(connection)
 
 	cacheKeys := make(redis.Args, 0, 2*len(keys))
 	for _, key := range keys {
@@ -412,7 +412,7 @@ func (c *Client) CacheProviderItems(
 	if err != nil {
 		return fmt.Errorf("error getting redis connection in CacheProviderItems: %w", err)
 	}
-	defer connection.Close()
+	defer closeConnection(connection)
 
 	commandCount := 0
 	for _, item := range items {
