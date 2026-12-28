@@ -169,26 +169,23 @@ func (m *SessionMiddleware) Middleware(next http.Handler) http.Handler {
 			sameSite = http.SameSiteNoneMode
 		}
 
-		payload, ok := m.extractSession(r, cookieName)
-		if !ok {
-			createdPayload, err := m.createNewSession(w, cookieName, sameSite)
-			if err != nil {
-				log.Printf("SessionMiddleware: %v", err)
-				http.Error(w, "internal server error", http.StatusInternalServerError)
-				return
-			}
-			payload = *createdPayload
+		payload, err := m.extractSession(r, cookieName)
+		if err != nil {
+			log.Printf("SessionMiddleware: %v", err)
+		}
+		if err != nil || payload.IsEmpty() {
+			payload, err = m.createNewSession(w, cookieName, sameSite)
 		} else {
-			err := m.setSessionCookie(w, cookieName, sameSite, payload)
-			if err != nil {
-				log.Printf("SessionMiddleware: %v", err)
-				http.Error(w, "internal server error", http.StatusInternalServerError)
-				return
-			}
+			err = m.setSessionCookie(w, cookieName, sameSite, *payload)
+		}
+		if err != nil {
+			log.Printf("SessionMiddleware: %v", err)
+			http.Error(w, "internal server error", http.StatusInternalServerError)
+			return
 		}
 
 		payload.Embed = embedRequest
-		ctx := context.WithValue(r.Context(), helper.SessionKey, payload)
+		ctx := context.WithValue(r.Context(), helper.SessionKey, *payload)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -277,46 +274,46 @@ func (m *SessionMiddleware) MCPBrowser(next http.Handler) http.Handler {
 			return
 		}
 
-		browser, ok := m.extractSession(r, sessionCookieName)
-		if !ok || browser.MCP || browser.AuthType != "cookie" {
+		browser, err := m.extractSession(r, sessionCookieName)
+		if err != nil || browser.IsEmpty() || browser.MCP || browser.AuthType != "cookie" {
 			http.Error(w, "platform session required", http.StatusUnauthorized)
 			return
 		}
 
 		// The credential delegates this existing room identity, including
 		// its votes and room grants. No global admin cookie is forwarded.
-		ctx := context.WithValue(r.Context(), helper.SessionKey, browser)
+		ctx := context.WithValue(r.Context(), helper.SessionKey, *browser)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
-func (m *SessionMiddleware) extractSession(r *http.Request, cookieName string) (vibe.SessionPayload, bool) {
+func (m *SessionMiddleware) extractSession(r *http.Request, cookieName string) (*vibe.SessionPayload, error) {
 	cookie, err := r.Cookie(cookieName)
 	if err != nil {
-		return vibe.SessionPayload{}, false
+		if errors.Is(err, http.ErrNoCookie) {
+			return &vibe.SessionPayload{}, nil
+		}
+		return nil, fmt.Errorf("error reading cookie in extractSession: %w", err)
 	}
 
 	raw, ok := m.unsign(cookie.Value)
 	if !ok {
-		log.Printf("SessionMiddleware: cookie signature invalid")
-		return vibe.SessionPayload{}, false
+		return nil, fmt.Errorf("error verifying cookie signature in extractSession")
 	}
 
 	decoded, err := base64.StdEncoding.DecodeString(raw)
 	if err != nil {
-		log.Printf("SessionMiddleware: invalid base64: %v", err)
-		return vibe.SessionPayload{}, false
+		return nil, fmt.Errorf("error decoding cookie in extractSession: %w", err)
 	}
 
 	var payload vibe.SessionPayload
 	err = json.Unmarshal(decoded, &payload)
 	if err != nil {
-		log.Printf("SessionMiddleware: invalid json: %v", err)
-		return vibe.SessionPayload{}, false
+		return nil, fmt.Errorf("error unmarshaling cookie in extractSession: %w", err)
 	}
 
-	if payload.UserID == "" {
-		return vibe.SessionPayload{}, false
+	if payload.IsEmpty() {
+		return &vibe.SessionPayload{}, nil
 	}
 
 	// Backwards compatibility: old cookies may not have AuthType.
@@ -324,7 +321,7 @@ func (m *SessionMiddleware) extractSession(r *http.Request, cookieName string) (
 		payload.AuthType = "cookie"
 	}
 
-	return payload, true
+	return &payload, nil
 }
 
 func (m *SessionMiddleware) createNewSession(w http.ResponseWriter, cookieName string, sameSite http.SameSite) (*vibe.SessionPayload, error) {

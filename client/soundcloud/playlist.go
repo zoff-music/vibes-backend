@@ -51,7 +51,9 @@ func (c *Client) ResolveProviderPlaylist(
 	if err != nil {
 		var status internalerror.HTTPStatusCodeError
 		if errors.As(err, &status) && (status.StatusCode == http.StatusForbidden || status.StatusCode == http.StatusNotFound) {
-			return nil, internalerror.ErrPlaylistAccess{}
+			return nil, internalerror.ErrPlaylistAccess{
+				Err: fmt.Errorf("error resolving SoundCloud playlist in ResolveProviderPlaylist: %w", err),
+			}
 		}
 		return nil, fmt.Errorf(
 			"error resolving soundcloud playlist in ResolveProviderPlaylist: %w",
@@ -116,7 +118,9 @@ func (c *Client) ResolveProviderPlaylist(
 		if err != nil {
 			var status internalerror.HTTPStatusCodeError
 			if errors.As(err, &status) && (status.StatusCode == http.StatusForbidden || status.StatusCode == http.StatusNotFound) {
-				return nil, internalerror.ErrPlaylistAccess{}
+				return nil, internalerror.ErrPlaylistAccess{
+					Err: fmt.Errorf("error listing SoundCloud playlist items in ResolveProviderPlaylist: %w", err),
+				}
 			}
 			return nil, fmt.Errorf(
 				"error requesting soundcloud playlist items in ResolveProviderPlaylist: %w",

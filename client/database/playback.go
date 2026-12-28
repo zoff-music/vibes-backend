@@ -13,44 +13,51 @@ import (
 	"github.com/zoff-music/vibes-backend/vibe"
 )
 
-// prepareGetPlaybackStateV2Stmt prepares the GetPlaybackStateV2Statement.
-func (c *Client) prepareGetPlaybackStateV2Stmt() error {
+// prepareGetStoredPlaybackStateV2Stmt prepares the GetStoredPlaybackStateV2Statement.
+func (c *Client) prepareGetStoredPlaybackStateV2Stmt() error {
 	stmt, err := c.DB.Prepare(`
-		SELECT room_id, current_playlist_item_id, is_playing, position_ms, updated_at
-		FROM playback_state
-		WHERE room_id = $1
+		SELECT
+			a.room_id, a.current_playlist_item_id, a.is_playing, a.position_ms, a.updated_at,
+			b.id, b.room_id, b.source_type, b.source_id, b.provider_url,
+			b.playback_restriction, b.title, b.publisher, b.thumbnail_url, b.duration,
+			b.added_by, COALESCE(c.name, b.added_by_nickname), b.added_at,
+			(
+				SELECT COUNT(d.user_id)
+				FROM playlist_item_votes d
+				WHERE d.room_id = b.room_id AND d.playlist_item_id = b.id
+			) AS vote_count
+		FROM playback_state a
+		LEFT JOIN playlist_items b ON b.room_id = a.room_id
+			AND b.id = a.current_playlist_item_id AND b.id <> ''
+			AND b.source_type = ANY($2::TEXT[])
+			AND NOT (b.source_type = 'youtube' AND b.duration <= 0)
+		LEFT JOIN sessions c ON c.id = b.added_by
+		WHERE a.room_id = $1
 	`)
 	if err != nil {
-		return fmt.Errorf("error preparing GetPlaybackStateV2Statement: %w", err)
+		return fmt.Errorf("error preparing GetStoredPlaybackStateV2Statement: %w", err)
 	}
 
-	c.GetPlaybackStateV2Statement = stmt
+	c.GetStoredPlaybackStateV2Statement = stmt
 
 	return nil
 }
 
-// getPlaybackStateV2 fetches the playback state for a room (internal).
-func (c *Client) getPlaybackStateV2(ctx context.Context, roomID string) (*vibe.PlaybackStateV2, error) {
-	span, ctx := tracing.StartSpanFromContext(ctx, "getPlaybackStateV2")
+// GetStoredPlaybackStateV2 reads playback without starting an idle room.
+func (c *Client) GetStoredPlaybackStateV2(ctx context.Context, roomID string) (*vibe.PlaybackStateV2, error) {
+	span, ctx := tracing.StartSpanFromContext(ctx, "GetStoredPlaybackStateV2")
 	defer span.End()
 
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	r := c.GetPlaybackStateV2Statement.QueryRowContext(cctx, roomID)
+	r := c.GetStoredPlaybackStateV2Statement.QueryRowContext(cctx, roomID, c.enabledProviders)
 
-	var row playbackStateRow
+	var row playbackPlaylistItemRow
 	err := row.scan(r)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return &vibe.PlaybackStateV2{
-				RoomID:              roomID,
-				CurrentPlaylistItem: nil,
-				IsPlaying:           false,
-				PositionMs:          0,
-				UpdatedAt:           time.Now(),
-				ServerTimeMs:        int(time.Now().UnixMilli()),
-			}, nil
+			return &vibe.PlaybackStateV2{}, nil
 		}
 
 		return nil, fmt.Errorf("error fetching playback state: %w", err)
@@ -61,21 +68,7 @@ func (c *Client) getPlaybackStateV2(ctx context.Context, roomID string) (*vibe.P
 		return nil, fmt.Errorf("error converting playback state row: %w", err)
 	}
 
-	if !row.CurrentPlaylistItemID.Valid || row.CurrentPlaylistItemID.String == "" {
-		return state, nil
-	}
-
-	playlistItem, err := c.GetPlaylistItem(ctx, state.RoomID, row.CurrentPlaylistItemID.String)
-	if err != nil {
-		return nil, fmt.Errorf("error get current playlistItem %s: %w", row.CurrentPlaylistItemID.String, err)
-	}
-
-	if playlistItem.IsEmpty() {
-		return state, nil
-	}
-
-	state.CurrentPlaylistItem = playlistItem
-	if !state.IsPlaying {
+	if state.CurrentPlaylistItem == nil || !state.IsPlaying {
 		return state, nil
 	}
 
@@ -98,66 +91,6 @@ func (c *Client) getPlaybackStateV2(ctx context.Context, roomID string) (*vibe.P
 	return state, nil
 }
 
-// GetPlaybackStateV2 fetches the playback state for a room.
-// It will automatically attempt to start playback if the room is idle.
-func (c *Client) GetPlaybackStateV2(ctx context.Context, roomID string) (*vibe.PlaybackStateV2, error) {
-	span, ctx := tracing.StartSpanFromContext(ctx, "GetPlaybackStateV2")
-	defer span.End()
-
-	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
-	state, err := c.getPlaybackStateV2(cctx, roomID)
-	if err != nil {
-		return nil, fmt.Errorf("error get playback state: %w", err)
-	}
-
-	if state.CurrentPlaylistItem != nil {
-		return state, nil
-	}
-
-	newState, err := c.StartPlaybackIfIdleV2(ctx, roomID)
-	if err != nil {
-		return nil, fmt.Errorf("error auto-start playback: %w", err)
-	}
-
-	return newState, nil
-}
-
-type playbackStateRow struct {
-	RoomID                sql.NullString
-	CurrentPlaylistItemID sql.NullString
-	IsPlaying             sql.NullBool
-	PositionMs            sql.NullInt64
-	UpdatedAt             sql.NullTime
-}
-
-func (r *playbackStateRow) scan(row *sql.Row) error {
-	err := row.Scan(
-		&r.RoomID,
-		&r.CurrentPlaylistItemID,
-		&r.IsPlaying,
-		&r.PositionMs,
-		&r.UpdatedAt,
-	)
-	if err != nil {
-		return fmt.Errorf("error scanning playback state row: %w", err)
-	}
-
-	return nil
-}
-
-func (r *playbackStateRow) toPlaybackStateV2() (*vibe.PlaybackStateV2, error) {
-	return &vibe.PlaybackStateV2{
-		RoomID:              r.RoomID.String,
-		CurrentPlaylistItem: nil,
-		IsPlaying:           r.IsPlaying.Bool,
-		PositionMs:          int(r.PositionMs.Int64),
-		UpdatedAt:           r.UpdatedAt.Time,
-		ServerTimeMs:        int(time.Now().UnixMilli()),
-	}, nil
-}
-
 type playbackPlaylistItemRow struct {
 	PlaybackRoomID                sql.NullString
 	PlaybackCurrentPlaylistItemID sql.NullString
@@ -165,41 +98,6 @@ type playbackPlaylistItemRow struct {
 	PlaybackPositionMs            sql.NullInt64
 	PlaybackUpdatedAt             sql.NullTime
 	PlaylistItem                  playlistItemRow
-}
-
-type playbackAdvanceRow struct {
-	Playback               playbackPlaylistItemRow
-	PreviousPlaylistItemID sql.NullString
-}
-
-func (r *playbackAdvanceRow) scan(row *sql.Row) error {
-	err := row.Scan(
-		&r.Playback.PlaybackRoomID,
-		&r.Playback.PlaybackCurrentPlaylistItemID,
-		&r.Playback.PlaybackIsPlaying,
-		&r.Playback.PlaybackPositionMs,
-		&r.Playback.PlaybackUpdatedAt,
-		&r.Playback.PlaylistItem.ID,
-		&r.Playback.PlaylistItem.RoomID,
-		&r.Playback.PlaylistItem.SourceType,
-		&r.Playback.PlaylistItem.SourceID,
-		&r.Playback.PlaylistItem.ProviderURL,
-		&r.Playback.PlaylistItem.PlaybackRestriction,
-		&r.Playback.PlaylistItem.Title,
-		&r.Playback.PlaylistItem.Publisher,
-		&r.Playback.PlaylistItem.ThumbnailURL,
-		&r.Playback.PlaylistItem.Duration,
-		&r.Playback.PlaylistItem.AddedBySessionID,
-		&r.Playback.PlaylistItem.AddedBy,
-		&r.Playback.PlaylistItem.AddedAt,
-		&r.Playback.PlaylistItem.VoteCount,
-		&r.PreviousPlaylistItemID,
-	)
-	if err != nil {
-		return fmt.Errorf("error scanning playback advance row: %w", err)
-	}
-
-	return nil
 }
 
 func (r *playbackPlaylistItemRow) scan(row *sql.Row) error {
@@ -255,6 +153,29 @@ func (r *playbackPlaylistItemRow) toPlaybackStateV2() (*vibe.PlaybackStateV2, er
 	return state, nil
 }
 
+// GetPlaybackStateV2 fetches the playback state for a room.
+// It will automatically attempt to start playback if the room is idle.
+func (c *Client) GetPlaybackStateV2(ctx context.Context, roomID string) (*vibe.PlaybackStateV2, error) {
+	span, ctx := tracing.StartSpanFromContext(ctx, "GetPlaybackStateV2")
+	defer span.End()
+
+	state, err := c.GetStoredPlaybackStateV2(ctx, roomID)
+	if err != nil {
+		return nil, fmt.Errorf("error get playback state: %w", err)
+	}
+
+	if state.CurrentPlaylistItem != nil {
+		return state, nil
+	}
+
+	newState, err := c.StartPlaybackIfIdleV2(ctx, roomID)
+	if err != nil {
+		return nil, fmt.Errorf("error auto-start playback: %w", err)
+	}
+
+	return newState, nil
+}
+
 // prepareProcessNextExpiredPlaybackV2Stmt prepares the ProcessNextExpiredPlaybackV2Statement.
 func (c *Client) prepareProcessNextExpiredPlaybackV2Stmt() error {
 	// Keep the duration lookup bounded per playing room so Postgres can use the playlist item primary key.
@@ -268,20 +189,20 @@ func (c *Client) prepareProcessNextExpiredPlaybackV2Stmt() error {
 			JOIN rooms b ON a.room_id = b.id
 			JOIN room_settings c ON c.room_id = b.id
 			JOIN LATERAL (
-				SELECT d.duration
-				FROM playlist_items d
-				WHERE d.id = a.current_playlist_item_id
+				SELECT e.duration
+				FROM playlist_items e
+				WHERE e.id = a.current_playlist_item_id
 				LIMIT 1
-			) e ON TRUE
+			) d ON TRUE
 			WHERE a.is_playing
 			AND COALESCE(a.review_at, '-infinity'::timestamptz) <= NOW()
 			AND (b.mode = 'server' OR b.mode = 'host')
-			AND ((EXTRACT(EPOCH FROM (NOW() - a.updated_at)) * 1000) + a.position_ms) >= e.duration::BIGINT * 1000 - 100
+			AND ((EXTRACT(EPOCH FROM (NOW() - a.updated_at)) * 1000) + a.position_ms) >= d.duration::BIGINT * 1000 - 100
 			ORDER BY (
 				SELECT COUNT(*)
 				FROM room_users f
 				WHERE f.room_id = a.room_id
-				AND f.last_seen_at > NOW() - INTERVAL '15 SECONDS'
+				AND f.last_seen_at > (NOW() AT TIME ZONE 'UTC') - INTERVAL '15 SECONDS'
 				AND (
 					COALESCE(f.is_active_listener, FALSE)
 					OR COALESCE(f.is_cast_receiver, FALSE)
@@ -327,13 +248,13 @@ func (c *Client) prepareProcessNextExpiredPlaybackV2Stmt() error {
 			FROM locked_playback_q a
 			CROSS JOIN LATERAL (
 				-- Only three candidates can lead after clearing the current item's votes.
-				(SELECT c.id, c.added_at, COUNT(*) AS vote_count, MAX(d.created_at) AS last_vote_at
-				 FROM playlist_item_votes d
-				 JOIN playlist_items c ON c.id = d.playlist_item_id AND c.room_id = d.room_id
-				 WHERE d.room_id = a.room_id AND d.playlist_item_id <> a.current_playlist_item_id
-				 AND c.source_type = ANY($1::TEXT[])
-				 GROUP BY c.id
-				 ORDER BY vote_count DESC, last_vote_at, c.added_at, c.id
+				(SELECT d.id, d.added_at, COUNT(*) AS vote_count, MAX(c.created_at) AS last_vote_at
+				 FROM playlist_item_votes c
+				 JOIN playlist_items d ON d.id = c.playlist_item_id AND d.room_id = c.room_id
+				 WHERE c.room_id = a.room_id AND c.playlist_item_id <> a.current_playlist_item_id
+				 AND d.source_type = ANY($1::TEXT[])
+				 GROUP BY d.id
+				 ORDER BY vote_count DESC, last_vote_at, d.added_at, d.id
 				 LIMIT 1)
 				UNION ALL
 				(SELECT c.id, c.added_at, 0, NULL
@@ -438,6 +359,41 @@ func (c *Client) ProcessNextExpiredPlaybackV2(ctx context.Context) (*vibe.Playba
 	}, nil
 }
 
+type playbackAdvanceRow struct {
+	Playback               playbackPlaylistItemRow
+	PreviousPlaylistItemID sql.NullString
+}
+
+func (r *playbackAdvanceRow) scan(row *sql.Row) error {
+	err := row.Scan(
+		&r.Playback.PlaybackRoomID,
+		&r.Playback.PlaybackCurrentPlaylistItemID,
+		&r.Playback.PlaybackIsPlaying,
+		&r.Playback.PlaybackPositionMs,
+		&r.Playback.PlaybackUpdatedAt,
+		&r.Playback.PlaylistItem.ID,
+		&r.Playback.PlaylistItem.RoomID,
+		&r.Playback.PlaylistItem.SourceType,
+		&r.Playback.PlaylistItem.SourceID,
+		&r.Playback.PlaylistItem.ProviderURL,
+		&r.Playback.PlaylistItem.PlaybackRestriction,
+		&r.Playback.PlaylistItem.Title,
+		&r.Playback.PlaylistItem.Publisher,
+		&r.Playback.PlaylistItem.ThumbnailURL,
+		&r.Playback.PlaylistItem.Duration,
+		&r.Playback.PlaylistItem.AddedBySessionID,
+		&r.Playback.PlaylistItem.AddedBy,
+		&r.Playback.PlaylistItem.AddedAt,
+		&r.Playback.PlaylistItem.VoteCount,
+		&r.PreviousPlaylistItemID,
+	)
+	if err != nil {
+		return fmt.Errorf("error scanning playback advance row: %w", err)
+	}
+
+	return nil
+}
+
 // prepareUpsertPlaybackStateV2Stmt prepares the UpsertPlaybackStateV2Statement.
 func (c *Client) prepareUpsertPlaybackStateV2Stmt() error {
 	stmt, err := c.DB.Prepare(`
@@ -487,7 +443,7 @@ func (c *Client) UpsertPlaybackStateV2(ctx context.Context, state *vibe.Playback
 	return nil
 }
 
-func (c *Client) prepareSkipPlaylistItemStmt() error {
+func (c *Client) prepareAdvancePlaybackV2Stmt() error {
 	stmt, err := c.DB.Prepare(`
 		WITH locked_playback_q AS (
 			SELECT
@@ -618,23 +574,23 @@ func (c *Client) prepareSkipPlaylistItemStmt() error {
 		LEFT JOIN next_playlist_item_q b ON b.id = a.current_playlist_item_id
 	`)
 	if err != nil {
-		return fmt.Errorf("error preparing SkipPlaylistItemStatement: %w", err)
+		return fmt.Errorf("error preparing AdvancePlaybackV2Statement: %w", err)
 	}
 
-	c.SkipPlaylistItemStatement = stmt
+	c.AdvancePlaybackV2Statement = stmt
 
 	return nil
 }
 
-// skipPlaylistItem skips the current track to the next one in the queue (internal).
-func (c *Client) skipPlaylistItem(ctx context.Context, roomID, restrictedPlaylistItemID, userID string) (*vibe.PlaybackAdvanceV2, error) {
-	span, ctx := tracing.StartSpanFromContext(ctx, "skipPlaylistItem")
+// AdvancePlaybackV2 skips the current track to the next one in the queue (internal).
+func (c *Client) AdvancePlaybackV2(ctx context.Context, roomID, restrictedPlaylistItemID, userID string) (*vibe.PlaybackAdvanceV2, error) {
+	span, ctx := tracing.StartSpanFromContext(ctx, "AdvancePlaybackV2")
 	defer span.End()
 
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	r := c.SkipPlaylistItemStatement.QueryRowContext(
+	r := c.AdvancePlaybackV2Statement.QueryRowContext(
 		cctx,
 		roomID,
 		c.enabledProviders,
@@ -650,18 +606,21 @@ func (c *Client) skipPlaylistItem(ctx context.Context, roomID, restrictedPlaylis
 				return &vibe.PlaybackAdvanceV2{Playback: &vibe.PlaybackStateV2{}}, nil
 			}
 
-			state, err := c.getPlaybackStateV2(ctx, roomID)
+			state, err := c.GetStoredPlaybackStateV2(ctx, roomID)
 			if err != nil {
-				return nil, fmt.Errorf("error getting playback state in skipPlaylistItem: %w", err)
+				return nil, fmt.Errorf("error getting playback state in AdvancePlaybackV2: %w", err)
+			}
+			if state.IsEmpty() {
+				state.SetIdle(roomID)
 			}
 			return &vibe.PlaybackAdvanceV2{Playback: state}, nil
 		}
-		return nil, fmt.Errorf("error scanning playback state in skipPlaylistItem: %w", err)
+		return nil, fmt.Errorf("error scanning playback state in AdvancePlaybackV2: %w", err)
 	}
 
 	state, err := row.Playback.toPlaybackStateV2()
 	if err != nil {
-		return nil, fmt.Errorf("error converting playback state in skipPlaylistItem: %w", err)
+		return nil, fmt.Errorf("error converting playback state in AdvancePlaybackV2: %w", err)
 	}
 
 	return &vibe.PlaybackAdvanceV2{
@@ -678,7 +637,7 @@ func (c *Client) SkipRestrictedPlaylistItem(
 	span, ctx := tracing.StartSpanFromContext(ctx, "SkipRestrictedPlaylistItem")
 	defer span.End()
 
-	advance, err := c.skipPlaylistItem(ctx, roomID, playlistItemID, "")
+	advance, err := c.AdvancePlaybackV2(ctx, roomID, playlistItemID, "")
 	if err != nil {
 		return nil, fmt.Errorf("error skipping restricted playlistItem: %w", err)
 	}
@@ -740,7 +699,7 @@ func (c *Client) UpdatePlaybackV2(ctx context.Context, roomID string, userID str
 	return state, nil
 }
 
-func (c *Client) prepareStartPlaybackIfIdleV2Stmt() error {
+func (c *Client) prepareTryStartPlaybackV2Stmt() error {
 	stmt, err := c.DB.Prepare(`
 		WITH locked_playback_q AS (
 			SELECT a.id AS room_id
@@ -833,22 +792,23 @@ func (c *Client) prepareStartPlaybackIfIdleV2Stmt() error {
 		JOIN next_playlist_item_q b ON b.id = a.current_playlist_item_id
 	`)
 	if err != nil {
-		return fmt.Errorf("error preparing StartPlaybackIfIdleV2Statement: %w", err)
+		return fmt.Errorf("error preparing TryStartPlaybackV2Statement: %w", err)
 	}
 
-	c.StartPlaybackIfIdleV2Statement = stmt
+	c.TryStartPlaybackV2Statement = stmt
 
 	return nil
 }
 
-func (c *Client) startPlaybackIfIdleV2(ctx context.Context, roomID string) (*vibe.PlaybackStateV2, error) {
-	span, ctx := tracing.StartSpanFromContext(ctx, "startPlaybackIfIdleV2")
+// TryStartPlaybackV2 returns an empty state when no track was started.
+func (c *Client) TryStartPlaybackV2(ctx context.Context, roomID string) (*vibe.PlaybackStateV2, error) {
+	span, ctx := tracing.StartSpanFromContext(ctx, "TryStartPlaybackV2")
 	defer span.End()
 
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	r := c.StartPlaybackIfIdleV2Statement.QueryRowContext(
+	r := c.TryStartPlaybackV2Statement.QueryRowContext(
 		cctx,
 		roomID,
 		c.enabledProviders,
@@ -860,12 +820,12 @@ func (c *Client) startPlaybackIfIdleV2(ctx context.Context, roomID string) (*vib
 		if errors.Is(err, sql.ErrNoRows) {
 			return &vibe.PlaybackStateV2{}, nil
 		}
-		return nil, fmt.Errorf("error scanning playback state in startPlaybackIfIdleV2: %w", err)
+		return nil, fmt.Errorf("error scanning playback state in TryStartPlaybackV2: %w", err)
 	}
 
 	state, err := row.toPlaybackStateV2()
 	if err != nil {
-		return nil, fmt.Errorf("error converting playback state in startPlaybackIfIdleV2: %w", err)
+		return nil, fmt.Errorf("error converting playback state in TryStartPlaybackV2: %w", err)
 	}
 
 	return state, nil
@@ -877,15 +837,18 @@ func (c *Client) StartPlaybackIfIdleV2(ctx context.Context, roomID string) (*vib
 	span, ctx := tracing.StartSpanFromContext(ctx, "StartPlaybackIfIdleV2")
 	defer span.End()
 
-	startedState, err := c.startPlaybackIfIdleV2(ctx, roomID)
+	startedState, err := c.TryStartPlaybackV2(ctx, roomID)
 	if err != nil {
 		return nil, fmt.Errorf("error starting playback if idle in StartPlaybackIfIdleV2: %w", err)
 	}
 
-	if startedState.RoomID == "" || startedState.CurrentPlaylistItem == nil {
-		state, err := c.getPlaybackStateV2(ctx, roomID)
+	if startedState.IsEmpty() || startedState.CurrentPlaylistItem == nil {
+		state, err := c.GetStoredPlaybackStateV2(ctx, roomID)
 		if err != nil {
 			return nil, fmt.Errorf("error getting playback state in StartPlaybackIfIdleV2: %w", err)
+		}
+		if state.IsEmpty() {
+			state.SetIdle(roomID)
 		}
 		return state, nil
 	}

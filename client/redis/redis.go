@@ -3,6 +3,7 @@ package redis
 import (
 	"context"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/gomodule/redigo/redis"
@@ -57,17 +58,17 @@ func (c *Client) Init(ctx context.Context, cfg *config.Config) error {
 	if err != nil {
 		closeErr := c.Redis.Close()
 		if closeErr != nil {
-			return fmt.Errorf("error getting redis connection: %w; error closing redis pool: %v", err, closeErr)
+			return fmt.Errorf("error getting redis connection: %w, error closing redis pool: %w", err, closeErr)
 		}
 		return fmt.Errorf("error getting redis connection: %w", err)
 	}
-	defer connection.Close()
+	defer closeConnection(connection)
 
 	_, err = redis.DoContext(connection, cctx, "PING")
 	if err != nil {
 		closeErr := c.Redis.Close()
 		if closeErr != nil {
-			return fmt.Errorf("error pinging redis: %w; error closing redis pool: %v", err, closeErr)
+			return fmt.Errorf("error pinging redis: %w, error closing redis pool: %w", err, closeErr)
 		}
 		return fmt.Errorf("error pinging redis: %w", err)
 	}
@@ -99,3 +100,10 @@ func (c *Client) getKeyWithPrefix(key string) string {
 }
 
 const redisPrefix = "vibes"
+
+func closeConnection(connection redis.Conn) {
+	err := connection.Close()
+	if err != nil {
+		log.Printf("error releasing Redis connection: %v", err)
+	}
+}

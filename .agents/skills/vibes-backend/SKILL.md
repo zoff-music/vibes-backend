@@ -16,7 +16,7 @@ Use these rules for Go backend work in this repository.
 5. Keep the existing `monitoring/` package wired through the backend. New tracing, metrics, or middleware work should follow the current monitoring package shape.
 6. Do not use global variables or generics unless explicitly requested.
 7. Run focused Go tests and the relevant Makefile target before finishing.
-8. Write Go tests and smoketests as table tests. Even single-scenario tests should use a `tests := []struct{...}` table and a `for _, tt := range tests { t.Run(tt.name, ...) }` loop so new cases can be added without changing the test shape.
+8. Write Go tests and smoketests as table tests. Even single-scenario tests must use a named case type, a `tests := []testCase{...}` table and a `for _, tt := range tests { t.Run(tt.name, ...) }` loop so new cases can be added without changing the test shape.
 
 ## Project Layout
 
@@ -27,7 +27,7 @@ Use these rules for Go backend work in this repository.
 - `server/internal/handler`: HTTP and scheduled app-event handlers.
 - `server/internal/event`: app-event dispatcher and wiring.
 - `client/database`: Postgres client split by mirrored feature files.
-- `client/redis`: required shared cache, rate limiting, and durable application-event streams.
+- `client/redis`: expiring caches, rate limits, short-lived leases, inter-pod events and bounded replay. Keep sessions, listener connections and all other application state in PostgreSQL. Cache eviction must preserve committed state and permissions.
 - `client/youtube` and `client/soundcloud`: external music provider clients.
 - Database migrations live in the separate `zoff-music/vibes-migrator` repository.
 

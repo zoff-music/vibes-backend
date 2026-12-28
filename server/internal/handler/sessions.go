@@ -63,7 +63,10 @@ func GetSessionProfile(db vibe.SessionProfileFetcherCreator) http.HandlerFunc {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in GetSessionProfile: %v", writeErr)
+		}
 	}
 }
 
@@ -196,6 +199,9 @@ func UpdateSessionProfile(db vibe.SessionProfileRoomUpdater, events vibe.RoomEve
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in UpdateSessionProfile: %v", writeErr)
+		}
 	}
 }

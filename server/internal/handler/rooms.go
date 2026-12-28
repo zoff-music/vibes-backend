@@ -143,7 +143,10 @@ func ReserveRoomName(db vibe.RoomNameReserver) http.HandlerFunc {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in ReserveRoomName: %v", writeErr)
+		}
 	}
 }
 
@@ -216,7 +219,10 @@ func SuggestRoomName(db vibe.RoomNameSuggester) http.HandlerFunc {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in SuggestRoomName: %v", writeErr)
+		}
 	}
 }
 
@@ -353,6 +359,9 @@ func ResolveRoom(db vibe.RoomResolver) http.HandlerFunc {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in ResolveRoom: %v", writeErr)
+		}
 	}
 }

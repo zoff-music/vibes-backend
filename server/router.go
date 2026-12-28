@@ -17,18 +17,20 @@ import (
 func (s *Server) setupRoutes() {
 	// Analytics is cookie-free and must not create an application session.
 	analytics := s.Router.NewRoute().Subrouter()
-	analytics.HandleFunc(v1API+"/activities", handler.CreateActivities(s.Plausible, s.Config.PlausibleDomain)).Methods(http.MethodPost, http.MethodOptions).Name("CreateActivities")
-	// Keep already-loaded browser bundles working during the endpoint transition.
-	analytics.HandleFunc(v1API+"/usage-events", handler.CreateActivities(s.Plausible, s.Config.PlausibleDomain)).Methods(http.MethodPost, http.MethodOptions).Name("CreateActivitiesLegacy")
+	// Keep already-loaded browser bundles on the same cookie-free handler and budget.
+	analytics.HandleFunc(v1API+"/{activity:activities|usage-events}", handler.CreateActivities(
+		s.Plausible,
+		s.Config.PlausibleDomain,
+	)).Methods(http.MethodPost, http.MethodOptions).Name("CreateActivities")
 	s.addTracingAndMetrics(analytics)
-	s.addRateLimitMiddleware(analytics)
+	s.addRateLimitMiddleware(s.Redis, analytics)
 
 	agents := s.Router.NewRoute().Subrouter()
 	agents.HandleFunc(v1API+"/mcp", handler.MCP(s.Zoff, s.Redis)).Methods(http.MethodPost, http.MethodOptions, http.MethodGet, http.MethodDelete).Name("MCP")
 	agentSession := middleware.SessionMiddleware{Secret: s.Config.CookieSecret, MCPKeys: s.DB}
 	s.addTracingAndMetrics(agents)
 	// Bound invalid credential attempts before looking up tokens in Postgres.
-	s.addRateLimitMiddleware(agents)
+	s.addRateLimitMiddleware(s.Redis, agents)
 	agents.Use(agentSession.MCP)
 
 	keys := s.Router.NewRoute().Subrouter()
@@ -37,7 +39,7 @@ func (s *Server) setupRoutes() {
 	keys.HandleFunc(v1API+"/mcp/keys", handler.DeleteMCPKey(s.DB)).Methods(http.MethodDelete, http.MethodOptions).Name("DeleteMCPKey")
 	s.addTracingAndMetrics(keys)
 	keys.Use(agentSession.MCPBrowser)
-	s.addRateLimitMiddleware(keys)
+	s.addRateLimitMiddleware(s.Redis, keys)
 
 	apiV1 := s.Router.PathPrefix(v1API).Subrouter()
 	apiV2 := s.Router.PathPrefix(v2API).Subrouter()
@@ -103,15 +105,19 @@ func (s *Server) setupRoutes() {
 	apiV2.HandleFunc("/soundcloud/items/{id}", handler.GetSoundCloudItemV2(s.SoundCloud, s.Redis)).Methods(http.MethodGet, http.MethodOptions).Name("GetSoundCloudItemV2")
 	apiV2.HandleFunc("/soundcloud/playlists", handler.ResolveSoundCloudPlaylistV2(s.SoundCloud, s.DB, s.Redis)).Methods(http.MethodGet, http.MethodOptions).Name("ResolveSoundCloudPlaylistV2")
 
-	apiV1.HandleFunc("/tokens/soundcloud", handler.GetToken(s.DB, s.SoundCloud, "soundcloud")).Methods(http.MethodGet, http.MethodOptions).Name("GetSoundCloudToken")
-	apiV1.HandleFunc("/tokens/youtube", handler.GetToken(s.DB, s.YouTube, "youtube")).Methods(http.MethodGet, http.MethodOptions).Name("GetYouTubeToken")
-
 	// Authorization routes
-	apiV1.HandleFunc("/authorizations/soundcloud", handler.Authorize(s.DB, s.SoundCloud, "soundcloud")).Methods(http.MethodGet, http.MethodOptions).Name("Authorize")
-	apiV1.HandleFunc("/authorizations/youtube", handler.Authorize(s.DB, s.YouTube, "youtube")).Methods(http.MethodGet, http.MethodOptions).Name("Authorize")
-	// Callbacks
-	apiV1.HandleFunc("/callbacks/soundcloud", handler.OAuthCallback(s.DB, s.SoundCloud, "soundcloud")).Methods(http.MethodGet, http.MethodOptions).Name("SoundCloudCallback")
-	apiV1.HandleFunc("/callbacks/youtube", handler.OAuthCallback(s.DB, s.YouTube, "youtube")).Methods(http.MethodGet, http.MethodOptions).Name("YouTubeCallback")
+	apiV1.HandleFunc("/tokens/{provider:soundcloud|youtube}", handler.GetToken(s.DB, map[string]vibe.TokenRefresher{
+		vibe.SourceTypeSoundCloud: s.SoundCloud,
+		vibe.SourceTypeYouTube:    s.YouTube,
+	})).Methods(http.MethodGet, http.MethodOptions).Name("GetToken")
+	apiV1.HandleFunc("/authorizations/{provider:soundcloud|youtube}", handler.Authorize(s.DB, map[string]vibe.OAuthAuthorizer{
+		vibe.SourceTypeSoundCloud: s.SoundCloud,
+		vibe.SourceTypeYouTube:    s.YouTube,
+	})).Methods(http.MethodGet, http.MethodOptions).Name("Authorize")
+	apiV1.HandleFunc("/callbacks/{provider:soundcloud|youtube}", handler.OAuthCallback(s.DB, map[string]vibe.OAuthExchanger{
+		vibe.SourceTypeSoundCloud: s.SoundCloud,
+		vibe.SourceTypeYouTube:    s.YouTube,
+	})).Methods(http.MethodGet, http.MethodOptions).Name("OAuthCallback")
 
 	// Config routes
 	apiV1.HandleFunc("/providers", handler.GetProviders(s.Config)).Methods(http.MethodGet, http.MethodOptions).Name("GetProviders")
@@ -155,7 +161,7 @@ func (s *Server) setupRoutes() {
 
 	s.addTracingAndMetrics(apiV1, apiV2, apiV3)
 	s.addSessionMiddleware(apiV1, apiV2, apiV3)
-	s.addRateLimitMiddleware(apiV1, apiV2, apiV3)
+	s.addRateLimitMiddleware(s.Redis, apiV1, apiV2, apiV3)
 	s.addPermissionMiddleware(apiV1, apiV2, apiV3)
 
 	if s.Config.AdminPasswordPepper != "" {
@@ -164,20 +170,19 @@ func (s *Server) setupRoutes() {
 	s.addCORSMiddleware(s.Router)
 }
 
-func (s *Server) addRateLimitMiddleware(routers ...*mux.Router) {
+func (s *Server) addRateLimitMiddleware(checker vibe.RateLimitChecker, routers ...*mux.Router) {
 	rm := middleware.RateLimitMiddleware{
 		Enabled: s.Config.RateLimitEnabled,
 		RequiredRoutes: map[string]bool{
-			"MCP":                    true,
-			"CreateMCPKey":           true,
-			"GetMCPKey":              true,
-			"DeleteMCPKey":           true,
-			"CreateActivities":       true,
-			"CreateActivitiesLegacy": true,
-			"AdminLogin":             true,
-			"CreateMessages":         true,
+			"MCP":              true,
+			"CreateMCPKey":     true,
+			"GetMCPKey":        true,
+			"DeleteMCPKey":     true,
+			"CreateActivities": true,
+			"AdminLogin":       true,
+			"CreateMessages":   true,
 		},
-		Checker: s.Redis,
+		Checker: checker,
 		// Keep verification within an agent-specific budget, even on servers
 		// that disable the optional platform rate limits. Hits in the shared
 		// metadata cache need no provider calls.
@@ -188,13 +193,12 @@ func (s *Server) addRateLimitMiddleware(routers ...*mux.Router) {
 			"CreateRoomV2":         {Bucket: "MCPCreateRoom", Rate: time.Hour, Limit: 10, IPLimit: 30},
 		},
 		Policies: map[string]vibe.RateLimitPolicy{
-			"CreateMCPKey":           {Rate: time.Hour, Limit: 6, IPLimit: 30},
-			"GetMCPKey":              {Rate: time.Minute, Limit: 30},
-			"DeleteMCPKey":           {Rate: time.Minute, Limit: 10},
-			"MCP":                    {Rate: time.Minute, Limit: 120},
-			"CreateActivities":       {Bucket: "CreateAnalyticsEvent", Rate: time.Minute, Limit: 120, IPLimit: 1200},
-			"CreateActivitiesLegacy": {Bucket: "CreateAnalyticsEvent", Rate: time.Minute, Limit: 120, IPLimit: 1200},
-			"CreateRoomV2":           {Bucket: "CreateRoom", Rate: time.Minute, Limit: 10},
+			"CreateMCPKey":     {Rate: time.Hour, Limit: 6, IPLimit: 30},
+			"GetMCPKey":        {Rate: time.Minute, Limit: 30},
+			"DeleteMCPKey":     {Rate: time.Minute, Limit: 10},
+			"MCP":              {Rate: time.Minute, Limit: 120},
+			"CreateActivities": {Bucket: "CreateAnalyticsEvent", Rate: time.Minute, Limit: 120, IPLimit: 1200},
+			"CreateRoomV2":     {Bucket: "CreateRoom", Rate: time.Minute, Limit: 10},
 			"ReserveRoomName": {
 				Bucket:  "RoomNameReservations",
 				Rate:    time.Minute,
@@ -251,8 +255,14 @@ func (s *Server) addRateLimitMiddleware(routers ...*mux.Router) {
 				Limit:   1,
 				IPLimit: 3,
 			},
-			"GetSoundCloudToken": {Rate: time.Minute, Limit: 60},
-			"GetYouTubeToken":    {Rate: time.Minute, Limit: 60},
+			"GetToken": {
+				Rate:  time.Minute,
+				Limit: 60,
+				ProviderBuckets: map[string]string{
+					vibe.SourceTypeSoundCloud: "GetSoundCloudToken",
+					vibe.SourceTypeYouTube:    "GetYouTubeToken",
+				},
+			},
 			"CreateGeneratedRoomV2": {
 				Bucket:      "RoomGeneration",
 				Rate:        10 * time.Minute,
@@ -278,9 +288,15 @@ func (s *Server) addRateLimitMiddleware(routers ...*mux.Router) {
 				GlobalRate:  time.Minute,
 				GlobalLimit: 1,
 			},
-			"Authorize":               {Rate: 10 * time.Minute, Limit: 20},
-			"SoundCloudCallback":      {Rate: 10 * time.Minute, Limit: 30},
-			"YouTubeCallback":         {Rate: 10 * time.Minute, Limit: 30},
+			"Authorize": {Rate: 10 * time.Minute, Limit: 20},
+			"OAuthCallback": {
+				Rate:  10 * time.Minute,
+				Limit: 30,
+				ProviderBuckets: map[string]string{
+					vibe.SourceTypeSoundCloud: "SoundCloudCallback",
+					vibe.SourceTypeYouTube:    "YouTubeCallback",
+				},
+			},
 			"GetProviders":            {Rate: time.Minute, Limit: 3000},
 			"GetStatsV2":              {Bucket: "GetStats", Rate: time.Minute, Limit: 3000},
 			"CreateCastingToken":      {Rate: time.Minute, Limit: 30},
@@ -323,7 +339,7 @@ func (s *Server) addRateLimitMiddleware(routers ...*mux.Router) {
 }
 
 func (s *Server) setupInternalRoutes() {
-	s.InternalRouter.HandleFunc("/_healthz", handler.Healthz).Methods(http.MethodGet).Name("Health")
+	s.InternalRouter.HandleFunc("/_healthz", handler.Healthz()).Methods(http.MethodGet).Name("Healthz")
 	s.InternalRouter.Handle("/metrics", promhttp.Handler()).Name("Metrics")
 }
 
@@ -397,10 +413,14 @@ func (s *Server) addTracingAndMetrics(routers ...*mux.Router) {
 			"http.server",
 			otelhttp.WithSpanNameFormatter(func(_ string, r *http.Request) string {
 				route := mux.CurrentRoute(r)
-				if route == nil || route.GetName() == "" {
+				if route == nil {
 					return "http.server"
 				}
-				return route.GetName()
+				name := route.GetName()
+				if name == "" {
+					return "http.server"
+				}
+				return name
 			}),
 		),
 		ExemptRoutes: map[string]bool{

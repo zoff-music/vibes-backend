@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"fmt"
+	"log"
 	"net/http"
 	"regexp"
 
@@ -69,7 +70,10 @@ func GetChangelogReactions(db vibe.ChangelogReactionsFetcher) http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "private, no-store")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in GetChangelogReactions: %v", writeErr)
+		}
 	}
 }
 
@@ -154,6 +158,9 @@ func UpdateChangelogReactions(db vibe.ChangelogReactionsUpdater) http.HandlerFun
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "private, no-store")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in UpdateChangelogReactions: %v", writeErr)
+		}
 	}
 }

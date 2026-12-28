@@ -19,11 +19,12 @@ func (f *adminReactionsFixture) SearchAdminChangelogReactions(_ context.Context,
 }
 
 func TestAdminChangelogReactions(t *testing.T) {
-	tests := []struct {
+	type testCase struct {
 		name  string
 		query string
 		want  *vibe.AdminChangelogReactionSearch
-	}{
+	}
+	tests := []testCase{
 		{"default page", "", &vibe.AdminChangelogReactionSearch{To: 9}},
 		{"filtered inclusive page", "platform=mobile&q=+1.2+&from=10&to=12", &vibe.AdminChangelogReactionSearch{Platform: "mobile", Query: "1.2", From: 10, To: 12}},
 		{"unknown platform", "platform=web", nil},

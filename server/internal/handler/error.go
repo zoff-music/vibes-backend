@@ -29,37 +29,33 @@ func handleError(
 
 	w.Header().Set("Content-Type", "application/json")
 
-	fallback, marshalErr := json.Marshal(vibe.ErrorResponse{
-		Error: "something went wrong",
-	})
-	if marshalErr != nil {
-		log.Println(marshalErr.Error())
-		w.WriteHeader(http.StatusInternalServerError)
-		return
-	}
-
+	var body []byte
+	var marshalErr error
 	var publicError internalerror.ErrorCodeWrapper
-	if !errors.As(err, &publicError) ||
-		!publicError.ResponseBody.Propagate ||
-		publicError.StatusCode < 400 ||
-		publicError.StatusCode > 599 {
-		w.WriteHeader(statusCode)
-		_, _ = w.Write(fallback)
-		return
+	if errors.As(err, &publicError) && publicError.ResponseBody.Propagate &&
+		publicError.StatusCode >= 400 && publicError.StatusCode <= 599 {
+		body, marshalErr = publicError.GetResponseBody()
+		if marshalErr != nil {
+			log.Printf("error encoding public error response in handleError: %v", marshalErr)
+		} else {
+			w.Header().Set("X-preserve-error", "1")
+			statusCode = publicError.StatusCode
+		}
+	}
+	if body == nil || marshalErr != nil {
+		body, marshalErr = json.Marshal(vibe.ErrorResponse{Error: "something went wrong"})
+		if marshalErr != nil {
+			log.Printf("error encoding fallback response in handleError: %v", marshalErr)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 	}
 
-	body, marshalErr := publicError.GetResponseBody()
-	if marshalErr != nil {
-		log.Println(marshalErr.Error())
-
-		w.WriteHeader(statusCode)
-		_, _ = w.Write(fallback)
-		return
+	w.WriteHeader(statusCode)
+	_, writeErr := w.Write(body)
+	if writeErr != nil && !errors.Is(writeErr, context.Canceled) {
+		log.Printf("error writing HTTP error response in handleError: %v", writeErr)
 	}
-
-	w.Header().Set("X-preserve-error", "1")
-	w.WriteHeader(publicError.StatusCode)
-	_, _ = w.Write(body)
 }
 
 const statusClientClosedRequest = 499

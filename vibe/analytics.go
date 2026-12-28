@@ -52,7 +52,8 @@ func (e *AnalyticsEvent) stringProperty(name string) string {
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(value)
+	trimmed := strings.TrimSpace(value)
+	return trimmed
 }
 
 // FillBrowserProperties handles tabs still running the original web and admin

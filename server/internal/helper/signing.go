@@ -2,6 +2,7 @@ package helper
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -12,6 +13,18 @@ import (
 	"github.com/zoff-music/vibes-backend/internalerror"
 	"github.com/zoff-music/vibes-backend/vibe"
 )
+
+// RandomString encodes n random bytes using unpadded URL-safe base64.
+func RandomString(n int) (string, error) {
+	b := make([]byte, n)
+	_, err := rand.Read(b)
+	if err != nil {
+		return "", fmt.Errorf("error reading cryptographic random bytes: %w", err)
+	}
+
+	value := base64.RawURLEncoding.EncodeToString(b)
+	return value, nil
+}
 
 func SignAdminAuthPayload(payload vibe.AdminAuthPayload, secret string) (string, error) {
 	if secret == "" {

@@ -26,7 +26,7 @@ type ErrExpected struct {
 }
 
 func (e ErrExpected) Error() string {
-	result := fmt.Sprintf("expected error: %v", e.Err)
+	result := fmt.Sprintf("error expected: %v", e.Err)
 	return result
 }
 

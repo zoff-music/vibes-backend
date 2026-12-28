@@ -218,7 +218,7 @@ func (r *eventStreams) append(ctx context.Context, topicName string, data []byte
 	if err != nil {
 		return fmt.Errorf("error getting redis connection in append: %w", err)
 	}
-	defer connection.Close()
+	defer closeConnection(connection)
 
 	key := replayKey(topicName)
 
@@ -279,7 +279,7 @@ func (r *eventStreams) prepare(
 	if err != nil {
 		return nil, fmt.Errorf("error getting redis connection in prepare: %w", err)
 	}
-	defer connection.Close()
+	defer closeConnection(connection)
 
 	key := replayKey(topicName)
 	firstID, err := readBoundaryID(cctx, connection, "XRANGE", key, "-", "+")
@@ -467,7 +467,7 @@ func (s *streamSubscription) read(
 	if err != nil {
 		return nil, fmt.Errorf("error getting redis connection in read: %w", err)
 	}
-	defer connection.Close()
+	defer closeConnection(connection)
 
 	reply, err := redigo.DoContext(
 		connection,

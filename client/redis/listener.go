@@ -33,7 +33,7 @@ func (c *Client) GetCachedAdminListenerUsage(
 			err,
 		)
 	}
-	defer connection.Close()
+	defer closeConnection(connection)
 
 	body, err := redis.Bytes(
 		redis.DoContext(
@@ -86,7 +86,7 @@ func (c *Client) CacheAdminListenerUsage(
 			err,
 		)
 	}
-	defer connection.Close()
+	defer closeConnection(connection)
 
 	body, err := json.Marshal(usage)
 	if err != nil {

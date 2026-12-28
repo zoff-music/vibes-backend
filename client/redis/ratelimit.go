@@ -22,7 +22,7 @@ func (c *Client) CheckRateLimit(ctx context.Context, request vibe.RateLimitReque
 	if err != nil {
 		return nil, fmt.Errorf("error getting redis connection: %w", err)
 	}
-	defer connection.Close()
+	defer closeConnection(connection)
 
 	identityKey := c.getKeyWithPrefix(fmt.Sprintf("ratelimit:identity:{%s}:%s", request.IdentityHash, request.RouteName))
 	ipKey := c.getKeyWithPrefix(fmt.Sprintf("ratelimit:ip:{%s}:%s", request.IPIdentityHash, request.RouteName))
@@ -71,6 +71,9 @@ func (c *Client) CheckRateLimit(ctx context.Context, request vibe.RateLimitReque
 }
 
 func getRateLimitCount(ctx context.Context, connection redis.Conn, key string) (int64, error) {
+	span, ctx := tracing.StartSpanFromContext(ctx, "getRateLimitCount")
+	defer span.End()
+
 	count, err := redis.Int64(redis.DoContext(connection, ctx, "HLEN", key))
 	if err != nil {
 		return 0, fmt.Errorf("error getting redis hash length: %w", err)
@@ -86,6 +89,9 @@ func setRateLimit(
 	member string,
 	expiration time.Duration,
 ) error {
+	span, ctx := tracing.StartSpanFromContext(ctx, "setRateLimit")
+	defer span.End()
+
 	expirationMilliseconds := max(expiration.Milliseconds(), int64(1))
 	_, err := redis.DoContext(connection, ctx, "HSETEX", key, "PX", expirationMilliseconds, "FIELDS", 1, member, 1)
 	if err != nil {

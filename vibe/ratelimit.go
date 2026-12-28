@@ -6,12 +6,13 @@ import (
 )
 
 type RateLimitPolicy struct {
-	Bucket      string
-	Rate        time.Duration
-	Limit       int
-	IPLimit     int
-	GlobalRate  time.Duration
-	GlobalLimit int
+	ProviderBuckets map[string]string
+	Bucket          string
+	Rate            time.Duration
+	Limit           int
+	IPLimit         int
+	GlobalRate      time.Duration
+	GlobalLimit     int
 }
 
 type RateLimitRequest struct {

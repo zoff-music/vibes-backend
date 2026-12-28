@@ -2,7 +2,6 @@ package handler
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/gorilla/mux"
 	"github.com/zoff-music/vibes-backend/server/internal/helper"
 	"github.com/zoff-music/vibes-backend/vibe"
 )
@@ -32,10 +32,21 @@ import (
 //	@Failure	500	{object}	vibe.ErrorResponse
 //	@Router		/api/v1/authorizations/soundcloud [get]
 //	@Router		/api/v1/authorizations/youtube [get]
-func Authorize(db vibe.PendingOAuthStateSaver, oa vibe.OAuthAuthorizer, providerName string) http.HandlerFunc {
+func Authorize(db vibe.PendingOAuthStateSaver, providers map[string]vibe.OAuthAuthorizer) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		providerName := mux.Vars(r)["provider"]
+		oa, ok := providers[providerName]
+		if !ok || oa == nil {
+			handleError(
+				w,
+				fmt.Errorf("error selecting provider in Authorize"),
+				http.StatusNotFound,
+				false,
+			)
+			return
+		}
 		ctx := r.Context()
-		state, err := generateRandomString(32)
+		state, err := helper.RandomString(32)
 		if err != nil {
 			handleError(
 				w,
@@ -57,7 +68,7 @@ func Authorize(db vibe.PendingOAuthStateSaver, oa vibe.OAuthAuthorizer, provider
 			return
 		}
 
-		codeVerifier, err := generateRandomString(43) // length between 43 and 128 for PKCE
+		codeVerifier, err := helper.RandomString(43) // length between 43 and 128 for PKCE
 		if err != nil {
 			handleError(
 				w,
@@ -161,8 +172,26 @@ func Authorize(db vibe.PendingOAuthStateSaver, oa vibe.OAuthAuthorizer, provider
 //	@Failure	401	{object}	vibe.ErrorResponse
 //	@Router		/api/v1/callbacks/soundcloud [get]
 //	@Router		/api/v1/callbacks/youtube [get]
-func OAuthCallback(db vibe.CodeValidatorUpserter, oa vibe.OAuthExchanger, providerName string) http.HandlerFunc {
+func OAuthCallback(db vibe.CodeValidatorUpserter, providers map[string]vibe.OAuthExchanger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		providerName := mux.Vars(r)["provider"]
+		var destination string
+		switch providerName {
+		case vibe.SourceTypeSoundCloud:
+			destination = "/callback?status=success&provider=soundcloud"
+		case vibe.SourceTypeYouTube:
+			destination = "/callback?status=success&provider=youtube"
+		}
+		oa, ok := providers[providerName]
+		if !ok || oa == nil || destination == "" {
+			handleError(
+				w,
+				fmt.Errorf("error selecting provider in OAuthCallback"),
+				http.StatusNotFound,
+				false,
+			)
+			return
+		}
 		ctx := r.Context()
 		query := r.URL.Query()
 		code := query.Get("code")
@@ -251,7 +280,7 @@ func OAuthCallback(db vibe.CodeValidatorUpserter, oa vibe.OAuthExchanger, provid
 				)
 				return
 			}
-			receipt, err := generateRandomString(18)
+			receipt, err := helper.RandomString(18)
 			if err != nil {
 				handleError(
 					w,
@@ -329,16 +358,11 @@ func OAuthCallback(db vibe.CodeValidatorUpserter, oa vibe.OAuthExchanger, provid
 			return
 		}
 
-		http.Redirect(
-			w,
-			r,
-			fmt.Sprintf("/callback?status=success&provider=%s", providerName),
-			http.StatusTemporaryRedirect,
-		)
+		http.Redirect(w, r, destination, http.StatusTemporaryRedirect)
 	}
 }
 
-// GetToken handles GET /api/v1/authorizations/{provider}/token
+// GetToken handles GET /api/v1/tokens/{provider}
 //
 //	@Summary	Get a provider access token
 //	@Tags		authorization
@@ -350,8 +374,19 @@ func OAuthCallback(db vibe.CodeValidatorUpserter, oa vibe.OAuthExchanger, provid
 //	@Failure	500	{object}	vibe.ErrorResponse
 //	@Router		/api/v1/tokens/soundcloud [get]
 //	@Router		/api/v1/tokens/youtube [get]
-func GetToken(db vibe.AccessTokenUpserterGetter, oa vibe.TokenRefresher, providerName string) http.HandlerFunc {
+func GetToken(db vibe.AccessTokenUpserterGetter, providers map[string]vibe.TokenRefresher) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		providerName := mux.Vars(r)["provider"]
+		oa, ok := providers[providerName]
+		if !ok || oa == nil {
+			handleError(
+				w,
+				fmt.Errorf("error selecting provider in GetToken"),
+				http.StatusNotFound,
+				false,
+			)
+			return
+		}
 		ctx := r.Context()
 		session, ok := helper.GetSessionFromContext(ctx)
 		if !ok || session.UserID == "" {
@@ -405,7 +440,10 @@ func GetToken(db vibe.AccessTokenUpserterGetter, oa vibe.TokenRefresher, provide
 
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(body)
+			_, writeErr := w.Write(body)
+			if writeErr != nil && r.Context().Err() == nil {
+				log.Printf("error writing response in GetToken: %v", writeErr)
+			}
 			return
 		}
 
@@ -467,19 +505,11 @@ func GetToken(db vibe.AccessTokenUpserterGetter, oa vibe.TokenRefresher, provide
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in GetToken: %v", writeErr)
+		}
 	}
-}
-
-func generateRandomString(n int) (string, error) {
-	b := make([]byte, n)
-	_, err := rand.Read(b)
-	if err != nil {
-		return "", fmt.Errorf("error reading cryptographic random bytes: %w", err)
-	}
-
-	value := base64.RawURLEncoding.EncodeToString(b)
-	return value, nil
 }
 
 // CleanupExpiredTokens cleans up expired external auth records
@@ -561,7 +591,8 @@ func (h *CleanupExpiredPendingOAuthStates) Handle(ctx context.Context, _ []byte)
 
 func playlistHash(value string) string {
 	digest := sha256.Sum256([]byte(value))
-	return base64.RawURLEncoding.EncodeToString(digest[:])
+	hash := base64.RawURLEncoding.EncodeToString(digest[:])
+	return hash
 }
 
 const playlistCallbackScript = `
@@ -594,15 +625,18 @@ const playlistCallbackPage = `<!doctype html>
 // the provider callback result and the verifier kept by the initiating app.
 func playlistGrantKey(authorization, sessionID string) string {
 	if strings.HasPrefix(authorization, "web-") && sessionID != "" {
-		return playlistHash(authorization + "." + sessionID)
+		key := playlistHash(authorization + "." + sessionID)
+		return key
 	}
 	receipt, verifier, found := strings.Cut(authorization, ".")
 	if found {
 		digest := sha256.Sum256([]byte(verifier))
-		return playlistHash("native." + receipt + "." + hex.EncodeToString(digest[:]))
+		key := playlistHash("native." + receipt + "." + hex.EncodeToString(digest[:]))
+		return key
 	}
 	if len(authorization) == 24 {
-		return playlistHash(authorization)
+		key := playlistHash(authorization)
+		return key
 	}
 	return ""
 }

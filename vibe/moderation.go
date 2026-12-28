@@ -10,6 +10,10 @@ type RoomNameReview struct {
 	Rooms     []RoomNameDecision
 }
 
+func (r *RoomNameReview) IsEmpty() bool {
+	return len(r.Rooms) == 0
+}
+
 type RoomNameDecision struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
@@ -17,7 +21,7 @@ type RoomNameDecision struct {
 }
 
 type RoomNameReviewer interface {
-	ReviewRoomNames(context.Context, []RoomNameDecision) ([]RoomNameDecision, error)
+	ReviewRoomNames(context.Context, RoomNameReview) (*RoomNameReview, error)
 }
 
 type RoomNameReviewClaimerUpdater interface {

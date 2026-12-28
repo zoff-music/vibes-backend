@@ -2,6 +2,7 @@ package handler
 
 import (
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 
@@ -59,7 +60,10 @@ func Documentation(directory string) http.HandlerFunc {
 			}
 
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(body)
+			_, writeErr := w.Write(body)
+			if writeErr != nil && r.Context().Err() == nil {
+				log.Printf("error writing response in Documentation: %v", writeErr)
+			}
 			return
 
 		case "/api/swagger/swagger-ui.css", "/api/swagger/swagger-ui-bundle.js", "/api/swagger/swagger-ui-standalone-preset.js":
@@ -72,7 +76,12 @@ func Documentation(directory string) http.HandlerFunc {
 			return
 
 		default:
-			http.NotFound(w, r)
+			handleError(
+				w,
+				fmt.Errorf("error finding requested documentation"),
+				http.StatusNotFound,
+				false,
+			)
 			return
 		}
 
@@ -86,7 +95,12 @@ func Documentation(directory string) http.HandlerFunc {
 			)
 			return
 		}
-		defer root.Close()
+		defer func() {
+			err := root.Close()
+			if err != nil {
+				log.Printf("error closing documentation directory: %v", err)
+			}
+		}()
 
 		body, err := root.ReadFile(filename)
 		if err != nil {
@@ -100,7 +114,10 @@ func Documentation(directory string) http.HandlerFunc {
 		}
 
 		w.Header().Set("Content-Type", contentType)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in Documentation: %v", writeErr)
+		}
 	}
 }
 
@@ -133,6 +150,9 @@ func AdminDocumentation() http.HandlerFunc {
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(document))
+		_, writeErr := w.Write([]byte(document))
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in AdminDocumentation: %v", writeErr)
+		}
 	}
 }

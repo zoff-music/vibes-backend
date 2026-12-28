@@ -48,7 +48,7 @@ func (f *skipMetadataFixture) NotifyRoomUpdatesV3(context.Context, string, []vib
 	return nil
 }
 func TestSkipMetadataReport(t *testing.T) {
-	tests := []struct {
+	type testCase struct {
 		name          string
 		code          string
 		itemID        string
@@ -57,7 +57,8 @@ func TestSkipMetadataReport(t *testing.T) {
 		denied        bool
 		wantScheduled string
 		status        int
-	}{
+	}
+	tests := []testCase{
 		{name: "legacy empty body", emptyBody: true, status: 200},
 		{name: "legacy empty object", status: 200},
 		{name: "youtube skip", code: "101", itemID: "failed", skipped: true, wantScheduled: "room/failed", status: 200},
@@ -108,10 +109,11 @@ func (f *playbackFailureFixture) SchedulePlaylistItemMetadataRefresh(_ context.C
 	return nil
 }
 func TestWebPlaybackFailureRefresh(t *testing.T) {
-	tests := []struct {
+	type testCase struct {
 		name, itemID, userID, scheduled string
 		status                          int
-	}{
+	}
+	tests := []testCase{
 		{name: "web failure schedules without skipping", itemID: "current", userID: "user", scheduled: "room/current", status: 200},
 		{name: "stale report does not flag next track", itemID: "previous", userID: "user", status: 409},
 		{name: "session required", itemID: "current", status: 401},

@@ -70,7 +70,10 @@ func GetPlaybackStateV2(
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in GetPlaybackStateV2: %v", writeErr)
+		}
 	}
 }
 
@@ -218,7 +221,10 @@ func UpdatePlaybackStateV2(
 
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(body)
+			_, writeErr := w.Write(body)
+			if writeErr != nil && r.Context().Err() == nil {
+				log.Printf("error writing response in UpdatePlaybackStateV2: %v", writeErr)
+			}
 			return
 		}
 
@@ -285,7 +291,10 @@ func UpdatePlaybackStateV2(
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in UpdatePlaybackStateV2: %v", writeErr)
+		}
 	}
 }
 
@@ -389,7 +398,10 @@ func ReportPlaybackFailureV2(
 			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(body)
+			_, writeErr := w.Write(body)
+			if writeErr != nil && r.Context().Err() == nil {
+				log.Printf("error writing response in ReportPlaybackFailureV2: %v", writeErr)
+			}
 			return
 		}
 
@@ -532,6 +544,9 @@ func ReportPlaybackFailureV2(
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(stateBody)
+		_, writeErr := w.Write(stateBody)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in ReportPlaybackFailureV2: %v", writeErr)
+		}
 	}
 }

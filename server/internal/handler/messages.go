@@ -164,7 +164,10 @@ func CreateMessages(db vibe.MessageAuthorFetcherUsageCreator, events vibe.RoomEv
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write(payload)
+		_, writeErr := w.Write(payload)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in CreateMessages: %v", writeErr)
+		}
 	}
 }
 
@@ -391,6 +394,9 @@ func AdminMessageUsage(db vibe.AdminMessageUsageLister) http.HandlerFunc {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in AdminMessageUsage: %v", writeErr)
+		}
 	}
 }

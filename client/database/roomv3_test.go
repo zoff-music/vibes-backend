@@ -1,7 +1,6 @@
 package database
 
 import (
-	"context"
 	"database/sql"
 	"os"
 	"slices"
@@ -21,33 +20,30 @@ func TestGetItemsV3RankedPages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
+	closeFixtureDatabase(t, db)
 	db.SetMaxOpenConns(1)
-	ctx := context.Background()
-	_, err = db.ExecContext(ctx, `
-		CREATE TEMP TABLE playlist_items (
-			id TEXT PRIMARY KEY, room_id TEXT, source_type TEXT, source_id TEXT, provider_url TEXT,
-			playback_restriction TEXT, title TEXT, publisher TEXT, thumbnail_url TEXT,
-			duration INT, added_by TEXT, added_by_nickname TEXT, added_at TIMESTAMP
-		);
-		CREATE TEMP TABLE sessions (id TEXT PRIMARY KEY, name TEXT);
-		CREATE TEMP TABLE playback_state (room_id TEXT PRIMARY KEY, current_playlist_item_id TEXT);
-		CREATE TEMP TABLE playlist_item_votes (room_id TEXT, playlist_item_id TEXT NOT NULL, user_id TEXT, created_at TIMESTAMP);
-		INSERT INTO playlist_items (id, room_id, source_type, added_at, duration) VALUES
+	ctx := t.Context()
+	executeFixtures(t, db,
+		`CREATE TEMP TABLE playlist_items (
+				id TEXT PRIMARY KEY, room_id TEXT, source_type TEXT, source_id TEXT, provider_url TEXT,
+				playback_restriction TEXT, title TEXT, publisher TEXT, thumbnail_url TEXT,
+				duration INT, added_by TEXT, added_by_nickname TEXT, added_at TIMESTAMP
+			)`,
+		"CREATE TEMP TABLE sessions (id TEXT PRIMARY KEY, name TEXT)",
+		"CREATE TEMP TABLE playback_state (room_id TEXT PRIMARY KEY, current_playlist_item_id TEXT)",
+		"CREATE TEMP TABLE playlist_item_votes (room_id TEXT, playlist_item_id TEXT NOT NULL, user_id TEXT, created_at TIMESTAMP)",
+		`INSERT INTO playlist_items (id, room_id, source_type, added_at, duration) VALUES
 			('a', 'room', 'youtube', '2026-01-01', 180),
 			('b', 'room', 'soundcloud', '2026-01-01', 180),
 			('c', 'room', 'youtube', '2026-01-01', 180),
-			('d', 'room', 'youtube', '2026-01-02', 180);
-		INSERT INTO playlist_item_votes VALUES
+			('d', 'room', 'youtube', '2026-01-02', 180)`,
+		`INSERT INTO playlist_item_votes VALUES
 			('room', 'a', 'u1', '2026-01-01'), ('room', 'd', 'u1', '2026-01-02'),
-			('room', 'd', 'u2', '2026-01-03'), ('other', 'b', 'u1', '2026-01-01');
-		INSERT INTO playback_state VALUES ('room', 'd');
-		CREATE TEMP TABLE room_playlist_item_counts AS
-		SELECT room_id, source_type, COUNT(*) AS item_count FROM playlist_items GROUP BY room_id, source_type;
-	`)
-	if err != nil {
-		t.Fatal(err)
-	}
+			('room', 'd', 'u2', '2026-01-03'), ('other', 'b', 'u1', '2026-01-01')`,
+		"INSERT INTO playback_state VALUES ('room', 'd')",
+		`CREATE TEMP TABLE room_playlist_item_counts AS
+			SELECT room_id, source_type, COUNT(*) AS item_count FROM playlist_items GROUP BY room_id, source_type`,
+	)
 	c := Client{DB: db, enabledProviders: []string{"youtube", "soundcloud"}}
 	err = c.prepareGetItemsV3Stmt()
 	if err != nil {
@@ -59,12 +55,13 @@ func TestGetItemsV3RankedPages(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tests := []struct {
+	type testCase struct {
 		name   string
 		search vibe.ItemSearchV3
 		ids    []string
 		total  int
-	}{
+	}
+	tests := []testCase{
 		{name: "newer voted item leads first page", search: vibe.ItemSearchV3{From: 1, To: 1}, ids: []string{"d"}, total: 4},
 		{name: "page crosses voted and unvoted items", search: vibe.ItemSearchV3{From: 2, To: 3}, ids: []string{"a", "b"}, total: 4},
 		{name: "current item excluded before ranking", search: vibe.ItemSearchV3{From: 1, To: 2, ExcludeCurrent: true}, ids: []string{"a", "b"}, total: 3},
@@ -105,13 +102,14 @@ func TestGetItemsV3RankedPages(t *testing.T) {
 func TestPublicRoomRowToPublicRoomV3(t *testing.T) {
 	addedAt := time.Date(2026, 12, 10, 1, 0, 0, 0, time.UTC)
 
-	tests := []struct {
+	type testCase struct {
 		name      string
 		row       publicRoomRow
 		isPlaying bool
 		itemID    string
 		itemTitle string
-	}{
+	}
+	tests := []testCase{
 		{
 			name: "maps room with current playing item",
 			row: publicRoomRow{
@@ -184,94 +182,108 @@ func TestSearchPublicRoomsV3AndGetRoomsV3WithEnumRoomType(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
+	closeFixtureDatabase(t, db)
 	db.SetMaxOpenConns(1)
-	ctx := context.Background()
-	_, err = db.ExecContext(ctx, `
-		CREATE TYPE pg_temp.room_type AS ENUM ('MUSIC', 'WATCH');
-		CREATE TEMP TABLE rooms (
-			id TEXT PRIMARY KEY,
-			name TEXT NOT NULL,
-			room_type pg_temp.room_type NOT NULL,
-			flagged BOOLEAN NOT NULL DEFAULT FALSE,
-			admin_password_hash TEXT
-		);
-		CREATE TEMP TABLE room_settings (
-			room_id TEXT PRIMARY KEY,
-			is_public BOOLEAN NOT NULL DEFAULT TRUE
-		);
-		CREATE TEMP TABLE room_users (
-			room_id TEXT NOT NULL,
-			is_active_listener BOOLEAN NOT NULL DEFAULT TRUE,
-			is_cast_receiver BOOLEAN NOT NULL DEFAULT FALSE,
-			last_seen_at TIMESTAMP NOT NULL DEFAULT NOW()
-		);
-		CREATE TEMP TABLE playlist_items (
-			id TEXT PRIMARY KEY,
-			room_id TEXT NOT NULL,
-			source_type TEXT NOT NULL,
-			source_id TEXT NOT NULL,
-			provider_url TEXT NOT NULL DEFAULT '',
-			playback_restriction TEXT NOT NULL DEFAULT '',
-			title TEXT NOT NULL,
-			publisher TEXT NOT NULL,
-			thumbnail_url TEXT NOT NULL,
-			duration INT NOT NULL,
-			added_at TIMESTAMP NOT NULL DEFAULT NOW()
-		);
-		CREATE TEMP TABLE playback_state (
-			room_id TEXT PRIMARY KEY,
-			current_playlist_item_id TEXT,
-			is_playing BOOLEAN NOT NULL DEFAULT FALSE
-		);
-		CREATE TEMP TABLE room_playlist_item_counts (
-			room_id TEXT NOT NULL,
-			source_type TEXT NOT NULL,
-			item_count INT NOT NULL
-		);
-		INSERT INTO rooms VALUES
+	ctx := t.Context()
+	executeFixtures(t, db,
+		"CREATE TYPE pg_temp.room_type AS ENUM ('MUSIC', 'WATCH')",
+		`CREATE TEMP TABLE rooms (
+				id TEXT PRIMARY KEY,
+				name TEXT NOT NULL,
+				room_type pg_temp.room_type NOT NULL,
+				flagged BOOLEAN NOT NULL DEFAULT FALSE,
+				admin_password_hash TEXT
+			)`,
+		`CREATE TEMP TABLE room_settings (
+				room_id TEXT PRIMARY KEY,
+				is_public BOOLEAN NOT NULL DEFAULT TRUE
+			)`,
+		`CREATE TEMP TABLE room_users (
+				room_id TEXT NOT NULL,
+				is_active_listener BOOLEAN NOT NULL DEFAULT TRUE,
+				is_cast_receiver BOOLEAN NOT NULL DEFAULT FALSE,
+				last_seen_at TIMESTAMP NOT NULL DEFAULT NOW()
+			)`,
+		`CREATE TEMP TABLE playlist_items (
+				id TEXT PRIMARY KEY,
+				room_id TEXT NOT NULL,
+				source_type TEXT NOT NULL,
+				source_id TEXT NOT NULL,
+				provider_url TEXT NOT NULL DEFAULT '',
+				playback_restriction TEXT NOT NULL DEFAULT '',
+				title TEXT NOT NULL,
+				publisher TEXT NOT NULL,
+				thumbnail_url TEXT NOT NULL,
+				duration INT NOT NULL,
+				added_at TIMESTAMP NOT NULL DEFAULT NOW()
+			)`,
+		`CREATE TEMP TABLE playback_state (
+				room_id TEXT PRIMARY KEY,
+				current_playlist_item_id TEXT,
+				is_playing BOOLEAN NOT NULL DEFAULT FALSE
+			)`,
+		`CREATE TEMP TABLE room_playlist_item_counts (
+				room_id TEXT NOT NULL,
+				source_type TEXT NOT NULL,
+				item_count INT NOT NULL
+			)`,
+		`INSERT INTO rooms VALUES
 			('electro', 'electro', 'MUSIC', FALSE, 'hash'),
-			('cinema', 'cinema', 'WATCH', FALSE, 'hash');
-		INSERT INTO room_settings VALUES ('electro', TRUE), ('cinema', TRUE);
-		INSERT INTO playlist_items (id, room_id, source_type, source_id, title, publisher, thumbnail_url, duration) VALUES
+			('cinema', 'cinema', 'WATCH', FALSE, 'hash')`,
+		"INSERT INTO room_settings VALUES ('electro', TRUE), ('cinema', TRUE)",
+		`INSERT INTO playlist_items (id, room_id, source_type, source_id, title, publisher, thumbnail_url, duration) VALUES
 			('item-1', 'electro', 'youtube', 'abc123', 'Mirage', 'Schrotthagen', 'https://img.youtube.com/vi/abc123/hqdefault.jpg', 155),
-			('item-2', 'cinema', 'youtube', 'def456', 'Blade Runner', 'Studio', 'https://img.youtube.com/vi/def456/hqdefault.jpg', 240);
-		INSERT INTO playback_state VALUES ('electro', 'item-1', TRUE), ('cinema', 'item-2', FALSE);
-		INSERT INTO room_playlist_item_counts VALUES ('electro', 'youtube', 5), ('cinema', 'youtube', 3);
-	`)
+			('item-2', 'cinema', 'youtube', 'def456', 'Blade Runner', 'Studio', 'https://img.youtube.com/vi/def456/hqdefault.jpg', 240)`,
+		"INSERT INTO playback_state VALUES ('electro', 'item-1', TRUE), ('cinema', 'item-2', FALSE)",
+		"INSERT INTO room_playlist_item_counts VALUES ('electro', 'youtube', 5), ('cinema', 'youtube', 3)",
+	)
+
+	c := Client{DB: db, enabledProviders: []string{"youtube", "soundcloud"}}
+	err = c.prepareSearchPublicRoomsV3Stmt()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = c.prepareGetRoomsV3Stmt()
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	c := Client{DB: db, enabledProviders: []string{"youtube", "soundcloud"}}
-	if err := c.prepareSearchPublicRoomsV3Stmt(); err != nil {
-		t.Fatalf("prepareSearchPublicRoomsV3Stmt failed: %v", err)
+	type searchTest struct {
+		name      string
+		roomType  vibe.RoomType
+		ids, want []string
+		playing   bool
+		title     string
 	}
-	if err := c.prepareGetRoomsV3Stmt(); err != nil {
-		t.Fatalf("prepareGetRoomsV3Stmt failed: %v", err)
+	tests := []searchTest{
+		{name: "public rooms", want: []string{"electro", "cinema"}, playing: true, title: "Mirage"},
+		{name: "public watch rooms", roomType: vibe.RoomTypeWatch, want: []string{"cinema"}},
+		{name: "room IDs", ids: []string{"electro"}, want: []string{"electro"}, playing: true, title: "Mirage"},
 	}
-
-	allRooms, err := c.SearchPublicRoomsV3(ctx, vibe.PublicRoomSearch{From: 0, To: 10})
-	if err != nil {
-		t.Fatalf("SearchPublicRoomsV3 (all) failed: %v", err)
-	}
-	if len(allRooms.Rooms) != 2 || allRooms.Rooms[0].CurrentPlaylistItem == nil || !allRooms.Rooms[0].IsPlaying {
-		t.Fatalf("unexpected allRooms result: %+v", allRooms.Rooms)
-	}
-
-	watchRooms, err := c.SearchPublicRoomsV3(ctx, vibe.PublicRoomSearch{From: 0, To: 10, RoomType: vibe.RoomTypeWatch})
-	if err != nil {
-		t.Fatalf("SearchPublicRoomsV3 (watch) failed: %v", err)
-	}
-	if len(watchRooms.Rooms) != 1 || watchRooms.Rooms[0].ID != "cinema" {
-		t.Fatalf("unexpected watchRooms result: %+v", watchRooms.Rooms)
-	}
-
-	byID, err := c.GetRoomsV3(ctx, vibe.RoomsSearchV3{IDs: []string{"electro"}, From: 0, To: 10})
-	if err != nil {
-		t.Fatalf("GetRoomsV3 failed: %v", err)
-	}
-	if len(byID.Rooms) != 1 || byID.Rooms[0].CurrentPlaylistItem == nil || byID.Rooms[0].CurrentPlaylistItem.Title != "Mirage" {
-		t.Fatalf("unexpected GetRoomsV3 result: %+v", byID.Rooms)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var result *vibe.PublicRoomResultV3
+			var err error
+			if tt.ids == nil {
+				result, err = c.SearchPublicRoomsV3(ctx, vibe.PublicRoomSearch{To: 10, RoomType: tt.roomType})
+			} else {
+				result, err = c.GetRoomsV3(ctx, vibe.RoomsSearchV3{IDs: tt.ids, To: 10})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(result.Rooms) != len(tt.want) {
+				t.Fatalf("got %d rooms, want %d", len(result.Rooms), len(tt.want))
+			}
+			for i, id := range tt.want {
+				if result.Rooms[i].ID != id {
+					t.Fatalf("room %d = %s, want %s", i, result.Rooms[i].ID, id)
+				}
+			}
+			first := result.Rooms[0]
+			if first.IsPlaying != tt.playing || tt.title != "" && (first.CurrentPlaylistItem == nil || first.CurrentPlaylistItem.Title != tt.title) {
+				t.Fatalf("unexpected playback in %s: %+v", first.ID, first)
+			}
+		})
 	}
 }

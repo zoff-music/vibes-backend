@@ -55,7 +55,10 @@ func (m *RateLimitMiddleware) Middleware(next http.Handler) http.Handler {
 			}
 		}
 
-		bucket := policy.Bucket
+		bucket := policy.ProviderBuckets[mux.Vars(r)["provider"]]
+		if bucket == "" {
+			bucket = policy.Bucket
+		}
 		if bucket == "" {
 			bucket = routeName
 		}
@@ -149,7 +152,10 @@ func (m *RateLimitMiddleware) Middleware(next http.Handler) http.Handler {
 				w.Header().Set("Content-Type", "application/json")
 				w.Header().Set("X-preserve-error", "1")
 				w.WriteHeader(http.StatusTooManyRequests)
-				_, _ = w.Write(body)
+				_, writeErr := w.Write(body)
+				if writeErr != nil && r.Context().Err() == nil {
+					log.Printf("error writing response in Middleware: %v", writeErr)
+				}
 				return
 			}
 		}

@@ -5,12 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"github.com/zoff-music/vibes-backend/internalerror"
 	neturl "net/url"
 	"os"
 	"testing"
 	"time"
 
+	"github.com/zoff-music/vibes-backend/internalerror"
 	"github.com/zoff-music/vibes-backend/vibe"
 )
 
@@ -19,11 +19,12 @@ func TestMetadataScheduling(t *testing.T) {
 	if url == "" {
 		t.Skip("VIBES_TEST_DATABASE_URL is required for Postgres integration tests")
 	}
-	tests := []struct {
+	type testCase struct {
 		name string
 		room string
 		due  bool
-	}{
+	}
+	tests := []testCase{
 		{name: "matching room schedules immediately", room: "room", due: true},
 		{name: "other room cannot schedule item", room: "other"},
 	}
@@ -33,25 +34,20 @@ func TestMetadataScheduling(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { db.Close() })
+			closeFixtureDatabase(t, db)
 			db.SetMaxOpenConns(1)
-			ctx := context.Background()
-			_, err = db.ExecContext(ctx, `CREATE TEMP TABLE playlist_items (
- id TEXT PRIMARY KEY, room_id TEXT, source_type TEXT, source_id TEXT,
- title TEXT, publisher TEXT, thumbnail_url TEXT, duration INT, provider_url TEXT, playback_restriction TEXT,
- metadata_updated_at TIMESTAMPTZ DEFAULT NOW(), metadata_refresh_after TIMESTAMPTZ DEFAULT NOW() + INTERVAL '21 days'
- )`)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = db.ExecContext(ctx, `INSERT INTO playlist_items (id,room_id,source_type,source_id) VALUES ('item','room','youtube','video')`)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = db.ExecContext(ctx, `CREATE TEMP TABLE skip_votes(room_id TEXT,playlist_item_id TEXT); CREATE TEMP TABLE playlist_item_votes(room_id TEXT,playlist_item_id TEXT); CREATE TEMP TABLE playback_state(room_id TEXT,current_playlist_item_id TEXT,is_playing BOOLEAN,position_ms BIGINT,updated_at TIMESTAMPTZ)`)
-			if err != nil {
-				t.Fatal(err)
-			}
+			ctx := t.Context()
+			executeFixtures(t, db, `CREATE TEMP TABLE playlist_items (
+					id TEXT PRIMARY KEY, room_id TEXT, source_type TEXT, source_id TEXT,
+					title TEXT, publisher TEXT, thumbnail_url TEXT, duration INT, provider_url TEXT, playback_restriction TEXT,
+					metadata_updated_at TIMESTAMPTZ DEFAULT NOW(), metadata_refresh_after TIMESTAMPTZ DEFAULT NOW() + INTERVAL '21 days'
+					)`)
+			executeFixtures(t, db, "INSERT INTO playlist_items (id,room_id,source_type,source_id) VALUES ('item','room','youtube','video')")
+			executeFixtures(t, db,
+				"CREATE TEMP TABLE skip_votes(room_id TEXT,playlist_item_id TEXT)",
+				"CREATE TEMP TABLE playlist_item_votes(room_id TEXT,playlist_item_id TEXT)",
+				"CREATE TEMP TABLE playback_state(room_id TEXT,current_playlist_item_id TEXT,is_playing BOOLEAN,position_ms BIGINT,updated_at TIMESTAMPTZ)",
+			)
 			c := Client{DB: db}
 			err = c.prepareSchedulePlaylistItemMetadataRefreshStmt()
 			if err != nil {
@@ -70,7 +66,10 @@ func TestMetadataScheduling(t *testing.T) {
 				t.Fatal(err)
 			}
 			var due bool
-			err = db.QueryRowContext(ctx, `SELECT metadata_refresh_after <= NOW() FROM playlist_items WHERE id='item'`).Scan(&due)
+			cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			dueQuery := prepareFixture(t, db, `SELECT metadata_refresh_after <= NOW() FROM playlist_items WHERE id='item'`)
+			err = dueQuery.QueryRowContext(cctx).Scan(&due)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -100,7 +99,8 @@ func TestMetadataScheduling(t *testing.T) {
 				t.Fatal(err)
 			}
 			var interval float64
-			err = db.QueryRowContext(ctx, `SELECT EXTRACT(EPOCH FROM metadata_refresh_after-metadata_updated_at) FROM playlist_items WHERE id='item'`).Scan(&interval)
+			intervalQuery := prepareFixture(t, db, `SELECT EXTRACT(EPOCH FROM metadata_refresh_after-metadata_updated_at) FROM playlist_items WHERE id='item'`)
+			err = intervalQuery.QueryRowContext(cctx).Scan(&interval)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -112,16 +112,33 @@ func TestMetadataScheduling(t *testing.T) {
 }
 
 // Each claim is one source job, irrespective of the number of room entries.
+func seedMetadataItems(t *testing.T, db *sql.DB, entries, unique int) {
+	t.Helper()
+	stmt := prepareFixture(t, db, `
+		INSERT INTO playlist_items (id, room_id, source_type, source_id)
+		SELECT 'item-' || a, 'room-' || (a % 40), 'youtube', 'video-' || (a % $2)
+		FROM generate_series(1, $1) a
+	`)
+	ctx := t.Context()
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_, err := stmt.ExecContext(cctx, entries, unique)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMetadataSourceJobs(t *testing.T) {
 	url := os.Getenv("VIBES_TEST_DATABASE_URL")
 	if url == "" {
 		t.Skip("VIBES_TEST_DATABASE_URL is required")
 	}
-	tests := []struct {
+	type testCase struct {
 		name                                  string
 		entries, unique                       int
 		unavailable, quota, reportDuringClaim bool
-	}{
+	}
+	tests := []testCase{
 		{name: "200000 entries produce 5000 jobs", entries: 200000, unique: 5000},
 		{name: "unavailable removes all duplicates", entries: 40, unique: 1, unavailable: true},
 		{name: "quota delays all duplicates", entries: 40, unique: 1, quota: true},
@@ -133,34 +150,28 @@ func TestMetadataSourceJobs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { db.Close() })
+			closeFixtureDatabase(t, db)
 			db.SetMaxOpenConns(1)
-			ctx := context.Background()
-			_, err = db.ExecContext(ctx, `CREATE TEMP TABLE playlist_items (
-   id TEXT PRIMARY KEY,room_id TEXT,source_type TEXT,source_id TEXT,
-   title TEXT,publisher TEXT,thumbnail_url TEXT,duration INT,provider_url TEXT,playback_restriction TEXT,
-   metadata_updated_at TIMESTAMPTZ DEFAULT NOW()-INTERVAL '6 days',metadata_refresh_after TIMESTAMPTZ DEFAULT NOW()-INTERVAL '1 day');
-   CREATE INDEX ON playlist_items(source_type,metadata_refresh_after);
-   CREATE INDEX ON playlist_items(room_id,source_type,source_id);
-   CREATE TEMP TABLE skip_votes(room_id TEXT,playlist_item_id TEXT);
-   CREATE TEMP TABLE playlist_item_votes(room_id TEXT,playlist_item_id TEXT);
-   CREATE TEMP TABLE playback_state(room_id TEXT,current_playlist_item_id TEXT,is_playing BOOLEAN,position_ms BIGINT,updated_at TIMESTAMPTZ)`)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = db.ExecContext(ctx, `INSERT INTO playlist_items(id,room_id,source_type,source_id)
-   SELECT 'item-'||a,'room-'||(a%40),'youtube','video-'||(a%$2) FROM generate_series(1,$1) a`, tt.entries, tt.unique)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = db.ExecContext(ctx, `INSERT INTO skip_votes SELECT room_id,id FROM playlist_items;
-   INSERT INTO playlist_item_votes SELECT room_id,id FROM playlist_items;
-   INSERT INTO playback_state SELECT DISTINCT ON(room_id) room_id,id,TRUE,100,NOW() FROM playlist_items;
-   INSERT INTO playlist_items(id,room_id,source_type,source_id,metadata_refresh_after) VALUES ('other-provider','room','soundcloud','video-0',NOW()+INTERVAL '21 days');
-   ANALYZE playlist_items`)
-			if err != nil {
-				t.Fatal(err)
-			}
+			ctx := t.Context()
+			executeFixtures(t, db,
+				`CREATE TEMP TABLE playlist_items (
+					id TEXT PRIMARY KEY,room_id TEXT,source_type TEXT,source_id TEXT,
+					title TEXT,publisher TEXT,thumbnail_url TEXT,duration INT,provider_url TEXT,playback_restriction TEXT,
+					metadata_updated_at TIMESTAMPTZ DEFAULT NOW()-INTERVAL '6 days',metadata_refresh_after TIMESTAMPTZ DEFAULT NOW()-INTERVAL '1 day')`,
+				"CREATE INDEX ON playlist_items(source_type,metadata_refresh_after)",
+				"CREATE INDEX ON playlist_items(room_id,source_type,source_id)",
+				"CREATE TEMP TABLE skip_votes(room_id TEXT,playlist_item_id TEXT)",
+				"CREATE TEMP TABLE playlist_item_votes(room_id TEXT,playlist_item_id TEXT)",
+				"CREATE TEMP TABLE playback_state(room_id TEXT,current_playlist_item_id TEXT,is_playing BOOLEAN,position_ms BIGINT,updated_at TIMESTAMPTZ)",
+			)
+			seedMetadataItems(t, db, tt.entries, tt.unique)
+			executeFixtures(t, db,
+				"INSERT INTO skip_votes SELECT room_id,id FROM playlist_items",
+				"INSERT INTO playlist_item_votes SELECT room_id,id FROM playlist_items",
+				"INSERT INTO playback_state SELECT DISTINCT ON(room_id) room_id,id,TRUE,100,NOW() FROM playlist_items",
+				"INSERT INTO playlist_items(id,room_id,source_type,source_id,metadata_refresh_after) VALUES ('other-provider','room','soundcloud','video-0',NOW()+INTERVAL '21 days')",
+				"ANALYZE playlist_items",
+			)
 			c := Client{DB: db}
 			for _, prepare := range []func() error{c.prepareClaimPlaylistItemMetadataRefreshStmt, c.prepareApplyProviderMetadataStmt, c.prepareDeferPlaylistItemMetadataRefreshStmt, c.prepareSchedulePlaylistItemMetadataRefreshStmt} {
 				err = prepare()
@@ -194,7 +205,7 @@ func TestMetadataSourceJobs(t *testing.T) {
 				if err != nil {
 					t.Fatalf("job %d: %v", job, err)
 				}
-				if len(affected.RoomIDs) == 0 {
+				if affected.IsEmpty() {
 					t.Fatal("no affected rooms")
 				}
 			}
@@ -209,13 +220,17 @@ func TestMetadataSourceJobs(t *testing.T) {
 				t.Fatalf("duplicate scheduled job: %v", refresh)
 			}
 			var count int
-			err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM playlist_items WHERE source_type='soundcloud' AND metadata_refresh_after>NOW()+INTERVAL '20 days'`).Scan(&count)
+			cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			otherCount := prepareFixture(t, db, `SELECT COUNT(*) FROM playlist_items WHERE source_type='soundcloud' AND metadata_refresh_after>NOW()+INTERVAL '20 days'`)
+			err = otherCount.QueryRowContext(cctx).Scan(&count)
 			if err != nil || count != 1 {
 				t.Fatalf("other provider modified: %d %v", count, err)
 			}
 			if tt.unavailable {
 				for _, query := range []string{`SELECT COUNT(*) FROM playlist_items WHERE source_type='youtube'`, `SELECT COUNT(*) FROM skip_votes`, `SELECT COUNT(*) FROM playlist_item_votes`, `SELECT COUNT(*) FROM playback_state WHERE is_playing OR current_playlist_item_id IS NOT NULL`} {
-					err = db.QueryRowContext(ctx, query).Scan(&count)
+					remainingCount := prepareFixture(t, db, query)
+					err = remainingCount.QueryRowContext(cctx).Scan(&count)
 					if err != nil || count != 0 {
 						t.Fatalf("removal incomplete: %d %v", count, err)
 					}
@@ -223,9 +238,11 @@ func TestMetadataSourceJobs(t *testing.T) {
 				return
 			}
 			if tt.quota {
-				err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM playlist_items WHERE source_type='youtube' AND metadata_refresh_after>NOW()+INTERVAL '23 hours'`).Scan(&count)
+				quotaCount := prepareFixture(t, db, `SELECT COUNT(*) FROM playlist_items WHERE source_type='youtube' AND metadata_refresh_after>NOW()+INTERVAL '23 hours'`)
+				err = quotaCount.QueryRowContext(cctx).Scan(&count)
 			} else {
-				err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM playlist_items WHERE source_type='youtube' AND title='Updated' AND metadata_updated_at=$1 AND metadata_refresh_after=$1::timestamptz+INTERVAL '5 days'`, checkedAt).Scan(&count)
+				updatedCount := prepareFixture(t, db, `SELECT COUNT(*) FROM playlist_items WHERE source_type='youtube' AND title='Updated' AND metadata_updated_at=$1 AND metadata_refresh_after=$1::timestamptz+INTERVAL '5 days'`)
+				err = updatedCount.QueryRowContext(cctx, checkedAt).Scan(&count)
 			}
 			if err != nil || count != tt.entries {
 				t.Fatalf("updated %d/%d: %v", count, tt.entries, err)
@@ -239,10 +256,11 @@ func TestConcurrentMetadataSourceClaims(t *testing.T) {
 	if url == "" {
 		t.Skip("VIBES_TEST_DATABASE_URL is required")
 	}
-	tests := []struct {
+	type testCase struct {
 		name    string
 		workers int
-	}{{name: "one source lease across twenty workers", workers: 20}}
+	}
+	tests := []testCase{{name: "one source lease across twenty workers", workers: 20}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			parsed, err := neturl.Parse(url)
@@ -257,17 +275,23 @@ func TestConcurrentMetadataSourceClaims(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { db.ExecContext(context.Background(), "DROP SCHEMA "+schema+" CASCADE"); db.Close() })
-			ctx := context.Background()
-			_, err = db.ExecContext(ctx, "CREATE SCHEMA "+schema)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = db.ExecContext(ctx, `CREATE TABLE playlist_items(id TEXT PRIMARY KEY,room_id TEXT,source_type TEXT,source_id TEXT,metadata_updated_at TIMESTAMPTZ,metadata_refresh_after TIMESTAMPTZ);
-   INSERT INTO playlist_items SELECT 'item-'||a,'room','youtube','video',NOW()-INTERVAL '6 days',NOW()-INTERVAL '1 day' FROM generate_series(1,40) a`)
-			if err != nil {
-				t.Fatal(err)
-			}
+			closeFixtureDatabase(t, db)
+			ctx := t.Context()
+			executeFixtures(t, db, "CREATE SCHEMA "+schema)
+			dropSchema := prepareFixture(t, db, "DROP SCHEMA "+schema+" CASCADE")
+			t.Cleanup(func() {
+				ctx := context.WithoutCancel(t.Context())
+				cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				defer cancel()
+				_, err := dropSchema.ExecContext(cctx)
+				if err != nil {
+					t.Errorf("error dropping test schema: %v", err)
+				}
+			})
+			executeFixtures(t, db,
+				"CREATE TABLE playlist_items(id TEXT PRIMARY KEY,room_id TEXT,source_type TEXT,source_id TEXT,metadata_updated_at TIMESTAMPTZ,metadata_refresh_after TIMESTAMPTZ)",
+				"INSERT INTO playlist_items SELECT 'item-'||a,'room','youtube','video',NOW()-INTERVAL '6 days',NOW()-INTERVAL '1 day' FROM generate_series(1,40) a",
+			)
 			c := Client{DB: db}
 			err = c.prepareClaimPlaylistItemMetadataRefreshStmt()
 			if err != nil {

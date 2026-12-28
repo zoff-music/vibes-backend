@@ -73,6 +73,14 @@ func (e ErrLiveVideo) Unwrap() error {
 	return e.Err
 }
 
-type ErrPlaylistAccess struct{}
+// ErrPlaylistAccess preserves provider diagnostics for classification while
+// keeping the provider's response out of the error message.
+type ErrPlaylistAccess struct {
+	Err error `json:"-"`
+}
 
 func (ErrPlaylistAccess) Error() string { return "error accessing provider playlist" }
+
+func (e ErrPlaylistAccess) Unwrap() error {
+	return e.Err
+}

@@ -2,6 +2,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -10,10 +11,12 @@ import (
 
 	"github.com/joho/godotenv"
 	"github.com/kelseyhightower/envconfig"
+	"github.com/zoff-music/vibes-backend/internalerror"
 )
 
 // Config contains environment variables.
 type Config struct {
+	Debug                  bool   `envconfig:"DEBUG" default:"false"`
 	PlausibleEndpoint      string `envconfig:"PLAUSIBLE_ENDPOINT" default:"https://analytics.zoff.me/api/event"`
 	PlausibleDomain        string `envconfig:"PLAUSIBLE_DOMAIN" default:"zoff.me"`
 	DocumentationDirectory string `envconfig:"DOCUMENTATION_DIRECTORY" default:"./static/swagger"`
@@ -102,9 +105,19 @@ func (c *Config) EnabledProviders() []string {
 
 // LoadConfig reads environment variables and populates Config.
 func LoadConfig() (*Config, error) {
-	// Try loading from current directory and parent directory (monorepo root)
-	_ = godotenv.Load()
-	_ = godotenv.Load("../.env")
+	// Both files are optional. Existing process variables take precedence.
+	for _, path := range []string{".env", "../.env"} {
+		err := godotenv.Load(path)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return nil, internalerror.ErrEnvironmentFile{
+				Path: path,
+				Err:  fmt.Errorf("error loading environment in LoadConfig: %w", err),
+			}
+		}
+	}
 
 	var c Config
 

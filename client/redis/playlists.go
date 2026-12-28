@@ -54,7 +54,7 @@ func (c *Client) GetOrClaimMetadata(ctx context.Context, provider, sourceID stri
 	if err != nil {
 		return nil, fmt.Errorf("error getting metadata redis connection: %w", err)
 	}
-	defer connection.Close()
+	defer closeConnection(connection)
 	key := c.getKeyWithPrefix("metadata:" + provider + ":" + sourceID)
 	token := uuid.NewString()
 	values, err := redis.Values(redis.DoContext(connection, cctx, "EVAL", claimMetadataScript, 2, key, key+":claim", force, token))
@@ -90,7 +90,7 @@ func (c *Client) CompleteMetadata(ctx context.Context, provider, sourceID, token
 	if err != nil {
 		return false, fmt.Errorf("error getting metadata redis connection: %w", err)
 	}
-	defer connection.Close()
+	defer closeConnection(connection)
 	key := c.getKeyWithPrefix("metadata:" + provider + ":" + sourceID)
 	completed, err := redis.Bool(redis.DoContext(connection, cctx, "EVAL", completeMetadataScript, 2, key, key+":claim", token, body, lifetime.Milliseconds()))
 	if err != nil {
@@ -108,7 +108,7 @@ func (c *Client) ReleaseMetadata(ctx context.Context, provider, sourceID, token 
 	if err != nil {
 		return fmt.Errorf("error getting metadata redis connection: %w", err)
 	}
-	defer connection.Close()
+	defer closeConnection(connection)
 	_, err = redis.DoContext(connection, cctx, "DELEX", c.getKeyWithPrefix("metadata:"+provider+":"+sourceID+":claim"), "IFEQ", token)
 	if err != nil {
 		return fmt.Errorf("error releasing metadata claim: %w", err)

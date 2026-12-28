@@ -13,11 +13,12 @@ import (
 )
 
 func TestPlaylistAuthorization(t *testing.T) {
-	tests := []struct {
+	type testCase struct {
 		name, token, reason string
 		status              int
 		wantAccessError     bool
-	}{
+	}
+	tests := []testCase{
 		{"public", "", "", 200, false},
 		{"private", "", "playlistItemsNotAccessible", 403, true},
 		{"hidden or missing", "", "playlistNotFound", 404, true},
@@ -36,10 +37,16 @@ func TestPlaylistAuthorization(t *testing.T) {
 				}
 				w.WriteHeader(tt.status)
 				if tt.reason != "" {
-					_ = json.NewEncoder(w).Encode(searchErrorResponse{Error: searchError{Errors: []searchErrorReason{{Reason: tt.reason}}}})
+					err := json.NewEncoder(w).Encode(searchErrorResponse{Error: searchError{Errors: []searchErrorReason{{Reason: tt.reason}}}})
+					if err != nil {
+						t.Errorf("error encoding provider fixture: %v", err)
+					}
 					return
 				}
-				_ = json.NewEncoder(w).Encode(youtubePlaylistItemsResponse{Items: []youtubePlaylistItem{}})
+				err := json.NewEncoder(w).Encode(youtubePlaylistItemsResponse{Items: []youtubePlaylistItem{}})
+				if err != nil {
+					t.Errorf("error encoding provider fixture: %v", err)
+				}
 			}))
 			t.Cleanup(upstream.Close)
 			c := Client{apiKey: "test-key", Endpoint: upstream.URL, HTTPClient: client.HTTPClient{Client: upstream.Client()}}
@@ -48,16 +55,23 @@ func TestPlaylistAuthorization(t *testing.T) {
 			if errors.As(err, &accessError) != tt.wantAccessError || (err == nil) != (tt.status == 200) {
 				t.Fatalf("unexpected error: %v", err)
 			}
+			if tt.wantAccessError {
+				var status internalerror.HTTPStatusCodeError
+				if !errors.As(err, &status) || status.StatusCode != tt.status || err.Error() != "error accessing provider playlist" {
+					t.Fatalf("missing provider status or exposed upstream cause: %v", err)
+				}
+			}
 		})
 	}
 }
 
 func TestPlaylistRegionalAvailability(t *testing.T) {
-	tests := []struct {
+	type testCase struct {
 		name        string
 		restriction *videoRegionRestriction
 		wantItems   int
-	}{
+	}
+	tests := []testCase{
 		{"available everywhere", nil, 1},
 		{"available in one region", &videoRegionRestriction{Allowed: []string{"NO"}}, 1},
 		{"unavailable everywhere", &videoRegionRestriction{Allowed: []string{}}, 0},
@@ -70,7 +84,10 @@ func TestPlaylistRegionalAvailability(t *testing.T) {
 					page := youtubePlaylistItemsResponse{Items: []youtubePlaylistItem{
 						{ContentDetails: youtubePlaylistItemContentDetails{VideoID: "video"}},
 					}}
-					_ = json.NewEncoder(w).Encode(page)
+					err := json.NewEncoder(w).Encode(page)
+					if err != nil {
+						t.Errorf("error encoding provider fixture: %v", err)
+					}
 				case "/videos":
 					video := videoItem{
 						ID:             "video",
@@ -78,7 +95,10 @@ func TestPlaylistRegionalAvailability(t *testing.T) {
 						Status:         videoStatus{Embeddable: true},
 						ContentDetails: videoContentDetails{Duration: "PT1M", RegionRestriction: tt.restriction},
 					}
-					_ = json.NewEncoder(w).Encode(videoResponse{Items: []videoItem{video}})
+					err := json.NewEncoder(w).Encode(videoResponse{Items: []videoItem{video}})
+					if err != nil {
+						t.Errorf("error encoding provider fixture: %v", err)
+					}
 				default:
 					http.NotFound(w, r)
 				}

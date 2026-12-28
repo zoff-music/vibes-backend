@@ -108,7 +108,7 @@ func (c *Client) GetItemsV3(ctx context.Context, roomID string, search vibe.Item
 	if err != nil {
 		return nil, fmt.Errorf("error fetching items in GetItemsV3: %w", err)
 	}
-	defer rows.Close()
+	defer closeRows(rows)
 
 	result := vibe.ItemResultV3{
 		Data:    []vibe.PlaylistItem{},
@@ -284,7 +284,7 @@ func (c *Client) GetRoomsV3(ctx context.Context, search vibe.RoomsSearchV3) (*vi
 	if err != nil {
 		return nil, fmt.Errorf("error fetching rooms in GetRoomsV3: %w", err)
 	}
-	defer rows.Close()
+	defer closeRows(rows)
 	result := vibe.PublicRoomResultV3{Rooms: make([]vibe.PublicRoomV3, 0), From: search.From, To: search.From}
 	for rows.Next() {
 		var row publicRoomResultRow

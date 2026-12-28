@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/zoff-music/vibes-backend/internalerror"
 	"github.com/zoff-music/vibes-backend/vibe"
@@ -17,7 +18,8 @@ func TestRoomParticipation(t *testing.T) {
 		t.Skip("VIBES_TEST_DATABASE_URL is required for Postgres integration tests")
 	}
 	type participationTest struct {
-		name, action, setup      string
+		name, action             string
+		setup                    []string
 		admin, blocked, unbanned bool
 		target                   string
 	}
@@ -25,55 +27,50 @@ func TestRoomParticipation(t *testing.T) {
 		{name: "timeout", action: "timeout", admin: true, blocked: true},
 		{name: "ban", action: "ban", admin: true, blocked: true},
 		{name: "listener cannot moderate", action: "ban", admin: false},
-		{name: "stale password", action: "timeout", admin: true, setup: "UPDATE room_users SET admin_password_hash='old' WHERE id='actor'"},
-		{name: "different room admin", action: "ban", admin: true, setup: "UPDATE room_users SET room_id='other' WHERE id='actor'"},
-		{name: "session outside room", action: "timeout", admin: true, setup: "UPDATE room_users SET room_id='other' WHERE id='listener'"},
-		{name: "protected admin", action: "ban", admin: true, setup: "UPDATE room_users SET is_admin=true, admin_password_hash='hash' WHERE id='listener'"},
-		{name: "moderator", action: "timeout", admin: true, setup: "INSERT INTO admin_users VALUES ('mod',1); UPDATE sessions SET moderator_id='mod', moderator_version=1, moderator_session_id='active', moderator_expires_at=NOW() + INTERVAL '1 hour'"},
-		{name: "restricted admin", action: "ban", admin: true, setup: "INSERT INTO room_restrictions(room_id,user_id,action,redacted_at) VALUES ('room','actor','ban',now())"},
+		{name: "stale password", action: "timeout", admin: true, setup: []string{"UPDATE room_users SET admin_password_hash='old' WHERE id='actor'"}},
+		{name: "different room admin", action: "ban", admin: true, setup: []string{"UPDATE room_users SET room_id='other' WHERE id='actor'"}},
+		{name: "session outside room", action: "timeout", admin: true, setup: []string{"UPDATE room_users SET room_id='other' WHERE id='listener'"}},
+		{name: "protected admin", action: "ban", admin: true, setup: []string{"UPDATE room_users SET is_admin=true, admin_password_hash='hash' WHERE id='listener'"}},
+		{name: "moderator", action: "timeout", admin: true, setup: []string{"INSERT INTO admin_users VALUES ('mod',1)", "UPDATE sessions SET moderator_id='mod', moderator_version=1, moderator_session_id='active', moderator_expires_at=NOW() + INTERVAL '1 hour'"}},
+		{name: "restricted admin", action: "ban", admin: true, setup: []string{"INSERT INTO room_restrictions(room_id,user_id,action,redacted_at) VALUES ('room','actor','ban',now())"}},
 		{name: "self", action: "ban", admin: true, target: "actor"},
-		{name: "cast receiver", action: "timeout", admin: true, setup: "UPDATE room_users SET is_cast_receiver=true WHERE id='listener'"},
-		{name: "unban after leaving", action: "unban", admin: true, unbanned: true, setup: "DELETE FROM room_users WHERE id='listener'; INSERT INTO room_restrictions(room_id,user_id,action,redacted_at) VALUES ('room','listener','ban',now())"},
+		{name: "cast receiver", action: "timeout", admin: true, setup: []string{"UPDATE room_users SET is_cast_receiver=true WHERE id='listener'"}},
+		{name: "unban after leaving", action: "unban", admin: true, unbanned: true, setup: []string{"DELETE FROM room_users WHERE id='listener'", "INSERT INTO room_restrictions(room_id,user_id,action,redacted_at) VALUES ('room','listener','ban',now())"}},
 		{name: "no ban to lift", action: "unban", admin: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			db, err := sql.Open("pgx", url)
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { db.Close() })
+			closeFixtureDatabase(t, db)
 			db.SetMaxOpenConns(1)
-			_, err = db.ExecContext(ctx, `
- CREATE TEMP TABLE rooms (id text,host_id text,admin_password_hash text,name text);
- CREATE TEMP TABLE room_users (id text,room_id text,is_admin bool,admin_password_hash text,is_cast_receiver bool DEFAULT false);
- CREATE TEMP TABLE sessions (id text,name text,moderator_id text,moderator_version bigint,moderator_session_id text,moderator_expires_at timestamp);
- CREATE TEMP TABLE admin_users (id text,session_version bigint);
- INSERT INTO room_users VALUES ('listener','room',false,NULL);
- CREATE TEMP TABLE room_restrictions (LIKE public.room_restrictions INCLUDING ALL);
- CREATE TEMP TABLE room_moderation_log (LIKE public.room_moderation_log INCLUDING ALL);
- CREATE TEMP TABLE chat_usage (LIKE public.chat_usage INCLUDING ALL);
- CREATE TEMP TABLE playlist_items (id text,room_id text);
- CREATE TEMP TABLE playlist_item_votes (LIKE public.playlist_item_votes INCLUDING ALL);
- CREATE TEMP TABLE skip_votes (LIKE public.skip_votes INCLUDING ALL);
- INSERT INTO rooms VALUES ('room','listener','hash');
- INSERT INTO sessions VALUES ('listener','Listener');
- INSERT INTO playlist_items VALUES ('item','room');
- `)
+			executeFixtures(t, db,
+				"CREATE TEMP TABLE rooms (id text,host_id text,admin_password_hash text,name text)",
+				"CREATE TEMP TABLE room_users (id text,room_id text,is_admin bool,admin_password_hash text,is_cast_receiver bool DEFAULT false)",
+				"CREATE TEMP TABLE sessions (id text,name text,moderator_id text,moderator_version bigint,moderator_session_id text,moderator_expires_at timestamp)",
+				"CREATE TEMP TABLE admin_users (id text,session_version bigint)",
+				"INSERT INTO room_users VALUES ('listener','room',false,NULL)",
+				"CREATE TEMP TABLE room_restrictions (LIKE public.room_restrictions INCLUDING ALL)",
+				"CREATE TEMP TABLE room_moderation_log (LIKE public.room_moderation_log INCLUDING ALL)",
+				"CREATE TEMP TABLE chat_usage (LIKE public.chat_usage INCLUDING ALL)",
+				"CREATE TEMP TABLE playlist_items (id text,room_id text)",
+				"CREATE TEMP TABLE playlist_item_votes (LIKE public.playlist_item_votes INCLUDING ALL)",
+				"CREATE TEMP TABLE skip_votes (LIKE public.skip_votes INCLUDING ALL)",
+				"INSERT INTO rooms VALUES ('room','listener','hash')",
+				"INSERT INTO sessions VALUES ('listener','Listener')",
+				"INSERT INTO playlist_items VALUES ('item','room')",
+			)
+			cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			actor := prepareFixture(t, db, "INSERT INTO room_users VALUES ('actor','room',$1,'hash')")
+			_, err = actor.ExecContext(cctx, tt.admin)
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = db.ExecContext(ctx, "INSERT INTO room_users VALUES ('actor','room',$1,'hash')", tt.admin)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if tt.setup != "" {
-				_, err = db.ExecContext(ctx, tt.setup)
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
+			executeFixtures(t, db, tt.setup...)
 			client := Client{DB: db}
 			for _, prepare := range []func() error{client.prepareModerateRoomStmt, client.prepareCreateMessageUsageStmt, client.prepareVotePlaylistItemStmt, client.prepareAddSkipVoteStmt} {
 				err = prepare()
@@ -104,7 +101,8 @@ func TestRoomParticipation(t *testing.T) {
 				expectedActions = 1
 			}
 			var actions int
-			err = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM room_moderation_log").Scan(&actions)
+			logCount := prepareFixture(t, db, "SELECT COUNT(*) FROM room_moderation_log")
+			err = logCount.QueryRowContext(cctx).Scan(&actions)
 			if err != nil || actions != expectedActions {
 				t.Fatalf("audit entries=%d err=%v", actions, err)
 			}
@@ -117,26 +115,23 @@ func TestModerationLog(t *testing.T) {
 	if url == "" {
 		t.Skip("VIBES_TEST_DATABASE_URL is required for Postgres integration tests")
 	}
-	ctx := context.Background()
+	ctx := t.Context()
 	db, err := sql.Open("pgx", url)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
+	closeFixtureDatabase(t, db)
 	db.SetMaxOpenConns(1)
-	_, err = db.ExecContext(ctx, `
- CREATE TEMP TABLE rooms (id text, name text);
- CREATE TEMP TABLE sessions (id text, name text);
- CREATE TEMP TABLE room_moderation_log (LIKE public.room_moderation_log INCLUDING ALL);
- INSERT INTO sessions VALUES ('actor','Room owner'), ('named','Blue whale');
- INSERT INTO rooms VALUES ('room','Music');
- INSERT INTO room_moderation_log (room_id,actor_id,user_id,action)
- SELECT 'room','actor',CASE WHEN a.id = 201 THEN 'unknown' ELSE 'named' END,'ban'
- FROM generate_series(1,201) a(id) ORDER BY a.id;
- `)
-	if err != nil {
-		t.Fatal(err)
-	}
+	executeFixtures(t, db,
+		"CREATE TEMP TABLE rooms (id text, name text)",
+		"CREATE TEMP TABLE sessions (id text, name text)",
+		"CREATE TEMP TABLE room_moderation_log (LIKE public.room_moderation_log INCLUDING ALL)",
+		"INSERT INTO sessions VALUES ('actor','Room owner'), ('named','Blue whale')",
+		"INSERT INTO rooms VALUES ('room','Music')",
+		`INSERT INTO room_moderation_log (room_id,actor_id,user_id,action)
+			SELECT 'room','actor',CASE WHEN a.id = 201 THEN 'unknown' ELSE 'named' END,'ban'
+			FROM generate_series(1,201) a(id) ORDER BY a.id`,
+	)
 	client := Client{DB: db}
 	err = client.prepareListModerationStmt()
 	if err != nil {

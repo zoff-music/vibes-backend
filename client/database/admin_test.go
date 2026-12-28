@@ -1,7 +1,6 @@
 package database
 
 import (
-	"context"
 	"database/sql"
 	"os"
 	"reflect"
@@ -15,28 +14,20 @@ func TestSearchAdminChangelogReactions(t *testing.T) {
 	if url == "" {
 		t.Skip("VIBES_TEST_DATABASE_URL is required")
 	}
-	ctx := context.Background()
+	ctx := t.Context()
 	db, err := sql.Open("pgx", url)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
+	closeFixtureDatabase(t, db)
 	db.SetMaxOpenConns(1)
-	_, err = db.ExecContext(ctx, "CREATE TEMP TABLE changelog_reactions (LIKE public.changelog_reactions INCLUDING ALL)")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = db.ExecContext(ctx, `
-		INSERT INTO changelog_reactions (platform, version, user_id, emoji) VALUES
-		('desktop','1.2.0',gen_random_uuid(),'👏'),
-		('desktop','1.10.0',gen_random_uuid(),'👏'),
-		('desktop','1.10.0',gen_random_uuid(),'👏'),
-		('desktop','1.10.0',gen_random_uuid(),'👩🏽‍🚀'),
-		('mobile','1.10.0',gen_random_uuid(),'💜')
-	`)
-	if err != nil {
-		t.Fatal(err)
-	}
+	executeFixtures(t, db, "CREATE TEMP TABLE changelog_reactions (LIKE public.changelog_reactions INCLUDING ALL)")
+	executeFixtures(t, db, `INSERT INTO changelog_reactions (platform, version, user_id, emoji) VALUES
+			('desktop','1.2.0',gen_random_uuid(),'👏'),
+			('desktop','1.10.0',gen_random_uuid(),'👏'),
+			('desktop','1.10.0',gen_random_uuid(),'👏'),
+			('desktop','1.10.0',gen_random_uuid(),'👩🏽‍🚀'),
+			('mobile','1.10.0',gen_random_uuid(),'💜')`)
 	client := Client{DB: db}
 	err = client.prepareSearchAdminChangelogReactionsStmt()
 	if err != nil {
@@ -44,13 +35,14 @@ func TestSearchAdminChangelogReactions(t *testing.T) {
 	}
 	desktop := vibe.AdminChangelogReactionSummary{Platform: "desktop", Version: "1.10.0", Total: 3, Counts: map[string]int64{"👏": 2, "👩🏽‍🚀": 1}}
 	mobile := vibe.AdminChangelogReactionSummary{Platform: "mobile", Version: "1.10.0", Total: 1, Counts: map[string]int64{"💜": 1}}
-	tests := []struct {
+	type testCase struct {
 		name   string
 		search vibe.AdminChangelogReactionSearch
 		total  int
 		to     int
 		want   []vibe.AdminChangelogReactionSummary
-	}{
+	}
+	tests := []testCase{
 		{"numeric versions and complete counts on one-row page", vibe.AdminChangelogReactionSearch{}, 3, 0, []vibe.AdminChangelogReactionSummary{desktop}},
 		{"same version across platforms", vibe.AdminChangelogReactionSearch{Query: "1.10", To: 9}, 2, 1, []vibe.AdminChangelogReactionSummary{desktop, mobile}},
 		{"combined filters", vibe.AdminChangelogReactionSearch{Platform: "mobile", Query: ".10", To: 9}, 1, 0, []vibe.AdminChangelogReactionSummary{mobile}},

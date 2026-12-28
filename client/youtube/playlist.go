@@ -78,7 +78,9 @@ func (c *Client) GetProviderPlaylist(
 				if decodeErr == nil {
 					for _, reason := range body.Error.Errors {
 						if reason.Reason == "playlistItemsNotAccessible" || reason.Reason == "playlistNotFound" || reason.Reason == "playlistForbidden" {
-							return nil, internalerror.ErrPlaylistAccess{}
+							return nil, internalerror.ErrPlaylistAccess{
+								Err: fmt.Errorf("error listing YouTube playlist items in GetProviderPlaylist: %w", err),
+							}
 						}
 					}
 				}

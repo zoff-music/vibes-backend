@@ -20,7 +20,8 @@ func Slugify(s string) string {
 				encoded.WriteByte('u')
 				encoded.WriteString(strconv.FormatInt(int64(codePoint), 16))
 			}
-			return encoded.String()
+			result := encoded.String()
+			return result
 		}
 	}
 

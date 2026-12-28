@@ -111,7 +111,13 @@ func MCPMediaReference(input vibe.MCPMedia, operation vibe.MCPOperation) (*vibe.
 	}
 
 	link, err := url.Parse(input.URL)
-	if err != nil || link.Scheme != "https" || link.User != nil || link.RawPath != "" || input.SourceID != "" || input.SourceType != "" {
+	if err != nil {
+		return nil, internalerror.ErrMCPInput{
+			Message: "Supply one public HTTPS link on its own, or use the provider and ID fields.",
+			Err:     fmt.Errorf("error parsing media URL in MCPMediaReference: %w", err),
+		}
+	}
+	if link.Scheme != "https" || link.User != nil || link.RawPath != "" || input.SourceID != "" || input.SourceType != "" {
 		return nil, internalerror.ErrMCPInput{Message: "Supply one public HTTPS link on its own, or use the provider and ID fields."}
 	}
 
