@@ -95,7 +95,7 @@ func (r *userRow) toUser() (*vibe.User, error) {
 func (c *Client) prepareGrantRoomAdminStmt() error {
 	stmt, err := c.DB.Prepare(`
 		INSERT INTO room_users (id, room_id, is_admin, admin_password_hash, is_active_listener, joined_at, last_seen_at)
-		SELECT $2, a.id, TRUE, $3, FALSE, NOW(), NOW()
+		SELECT $2, a.id, TRUE, $3, FALSE, NOW() AT TIME ZONE 'UTC', NOW() AT TIME ZONE 'UTC'
 		FROM rooms a
 		WHERE a.id = $1 AND a.admin_password_hash = $3 AND $3 != ''
 		FOR UPDATE OF a

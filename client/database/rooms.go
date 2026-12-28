@@ -22,7 +22,7 @@ func (c *Client) prepareProcessNextAbandonedHostStmt() error {
 			FROM rooms a
 			LEFT JOIN room_users b ON b.room_id = a.id AND b.id = a.host_id
 			WHERE a.mode = 'host' AND a.host_id <> ''
-			AND (b.last_seen_at IS NULL OR b.last_seen_at < NOW() - INTERVAL '15 SECONDS'
+			AND (b.last_seen_at IS NULL OR b.last_seen_at < (NOW() AT TIME ZONE 'UTC') - INTERVAL '15 SECONDS'
 				OR NOT b.is_active_listener)
 			LIMIT 1 FOR UPDATE OF a SKIP LOCKED
 		), missing_host_q AS (
@@ -30,7 +30,7 @@ func (c *Client) prepareProcessNextAbandonedHostStmt() error {
 			FROM rooms a
 			JOIN room_users b ON b.room_id = a.id
 			WHERE a.mode = 'host' AND COALESCE(a.host_id, '') = ''
-			AND b.last_seen_at >= NOW() - INTERVAL '15 SECONDS'
+			AND b.last_seen_at >= (NOW() AT TIME ZONE 'UTC') - INTERVAL '15 SECONDS'
 			AND b.is_active_listener AND NOT b.is_cast_receiver
 			AND room_can_participate(a.id, b.id)
 			AND NOT EXISTS (SELECT 1 FROM stale_host_q)
@@ -44,7 +44,7 @@ func (c *Client) prepareProcessNextAbandonedHostStmt() error {
 			SELECT a.room_id, a.id
 			FROM room_users a
 			JOIN abandoned_room_q b ON b.id = a.room_id
-			WHERE a.last_seen_at >= NOW() - INTERVAL '15 SECONDS'
+			WHERE a.last_seen_at >= (NOW() AT TIME ZONE 'UTC') - INTERVAL '15 SECONDS'
 			AND a.is_active_listener
 			AND NOT a.is_cast_receiver AND room_can_participate(a.room_id, a.id)
 			ORDER BY a.joined_at ASC
@@ -68,8 +68,9 @@ func (c *Client) prepareProcessNextAbandonedHostStmt() error {
 	return nil
 }
 
-func (c *Client) processNextAbandonedHost(ctx context.Context) (*vibe.RoomHostInfo, error) {
-	span, ctx := tracing.StartSpanFromContext(ctx, "processNextAbandonedHost")
+// ProcessNextAbandonedHost replaces one inactive host and reports the new host.
+func (c *Client) ProcessNextAbandonedHost(ctx context.Context) (*vibe.RoomHostInfo, error) {
+	span, ctx := tracing.StartSpanFromContext(ctx, "ProcessNextAbandonedHost")
 	defer span.End()
 
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -119,19 +120,6 @@ func (r *abandonedHostRow) toRoomHostInfo() (*vibe.RoomHostInfo, error) {
 	}, nil
 }
 
-// ProcessNextAbandonedHost finds a room with an inactive host, elects a new one, and returns info.
-func (c *Client) ProcessNextAbandonedHost(ctx context.Context) (*vibe.RoomHostInfo, error) {
-	span, ctx := tracing.StartSpanFromContext(ctx, "ProcessNextAbandonedHost")
-	defer span.End()
-
-	hostInfo, err := c.processNextAbandonedHost(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("error processing abandoned host: %w", err)
-	}
-
-	return hostInfo, nil
-}
-
 // prepareGetRoomV2Stmt prepares the GetRoomV2Statement.
 func (c *Client) prepareGetRoomV2Stmt() error {
 	stmt, err := c.DB.Prepare(`
@@ -175,7 +163,25 @@ func (c *Client) prepareGetRoomV2Stmt() error {
 				ORDER BY f.created_at DESC
 				LIMIT 1
 			) AS generation_error,
-			a.flagged
+			a.flagged,
+			ARRAY_TO_STRING(ARRAY(
+				SELECT DISTINCT g.source_type
+				FROM UNNEST($4::TEXT[]) g(source_type)
+				WHERE EXISTS (
+					SELECT 1
+					FROM playlist_items h
+					WHERE h.room_id = a.id AND h.source_type = g.source_type
+				)
+				ORDER BY g.source_type
+			), ',') AS active_sources,
+			(
+				SELECT GREATEST(
+					COUNT(*) FILTER (WHERE i.is_active_listener AND NOT i.is_cast_receiver),
+					LEAST(COUNT(*) FILTER (WHERE i.is_cast_receiver), 1)
+				)
+				FROM room_users i
+				WHERE i.room_id = a.id AND i.last_seen_at > $5
+			) AS user_count
 		FROM rooms a
 		JOIN room_settings b
 		ON b.room_id = a.id
@@ -193,27 +199,10 @@ func (c *Client) prepareGetRoomV2Stmt() error {
 	return nil
 }
 
-// GetRoom fetches a room by ID.
+// GetRoomV2 fetches a room by ID.
 // If userID is provided, it also populates the IsAdmin field for that user.
 func (c *Client) GetRoomV2(ctx context.Context, id string, userID string) (*vibe.RoomV2, error) {
-	span, ctx := tracing.StartSpanFromContext(ctx, "GetRoom")
-	defer span.End()
-
-	room, err := c.getRoom(ctx, id, userID)
-	if err != nil {
-		return nil, fmt.Errorf("error getting room: %w", err)
-	}
-
-	room, err = c.fillRoomDetails(ctx, *room, userID)
-	if err != nil {
-		return nil, fmt.Errorf("error filling room details: %w", err)
-	}
-
-	return room, nil
-}
-
-func (c *Client) getRoom(ctx context.Context, id string, userID string) (*vibe.RoomV2, error) {
-	span, ctx := tracing.StartSpanFromContext(ctx, "getRoom")
+	span, ctx := tracing.StartSpanFromContext(ctx, "GetRoomV2")
 	defer span.End()
 
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -224,6 +213,8 @@ func (c *Client) getRoom(ctx context.Context, id string, userID string) (*vibe.R
 		id,
 		userID,
 		c.roomGenerationMaxAttempts,
+		c.enabledProviders,
+		time.Now().UTC().Add(-15*time.Second),
 	)
 
 	var row roomRow
@@ -241,33 +232,10 @@ func (c *Client) getRoom(ctx context.Context, id string, userID string) (*vibe.R
 		return nil, fmt.Errorf("error converting room row: %w", err)
 	}
 
+	room.UserID = userID
+	room.RoomGenerationMaxDailyCount = c.roomGenerationMaxDailyCount
+	room.RoomGenerationMaxExistingPlaylistItems = c.roomGenerationMaxExistingPlaylistItems
 	return room, nil
-}
-
-func (c *Client) fillRoomDetails(ctx context.Context, room vibe.RoomV2, userID string) (*vibe.RoomV2, error) {
-	span, ctx := tracing.StartSpanFromContext(ctx, "fillRoomDetails")
-	defer span.End()
-
-	filledRoom, err := c.fillActiveSources(ctx, room)
-	if err != nil {
-		return nil, fmt.Errorf("error filling active sources: %w", err)
-	}
-
-	filledRoom.UserID = userID
-	filledRoom.RoomGenerationMaxDailyCount = c.roomGenerationMaxDailyCount
-	filledRoom.RoomGenerationMaxExistingPlaylistItems = c.roomGenerationMaxExistingPlaylistItems
-
-	counts, err := c.GetActiveListenerCounts(ctx, filledRoom.ID, 15*time.Second)
-	if err != nil {
-		return nil, fmt.Errorf("error fetching listener counts in fillRoomDetails: %w", err)
-	}
-
-	filledRoom.UserCount = counts.ActiveListeners
-	if counts.ActiveListeners == 0 && counts.ActiveCastReceivers > 0 {
-		filledRoom.UserCount = 1
-	}
-
-	return filledRoom, nil
 }
 
 // prepareGetRoomByNameV2Stmt prepares the GetRoomByNameV2Statement.
@@ -313,7 +281,25 @@ func (c *Client) prepareGetRoomByNameV2Stmt() error {
 				ORDER BY f.created_at DESC
 				LIMIT 1
 			) AS generation_error,
-			a.flagged
+			a.flagged,
+			ARRAY_TO_STRING(ARRAY(
+				SELECT DISTINCT g.source_type
+				FROM UNNEST($4::TEXT[]) g(source_type)
+				WHERE EXISTS (
+					SELECT 1
+					FROM playlist_items h
+					WHERE h.room_id = a.id AND h.source_type = g.source_type
+				)
+				ORDER BY g.source_type
+			), ',') AS active_sources,
+			(
+				SELECT GREATEST(
+					COUNT(*) FILTER (WHERE i.is_active_listener AND NOT i.is_cast_receiver),
+					LEAST(COUNT(*) FILTER (WHERE i.is_cast_receiver), 1)
+				)
+				FROM room_users i
+				WHERE i.room_id = a.id AND i.last_seen_at > $5
+			) AS user_count
 		FROM rooms a
 		JOIN room_settings b
 		ON b.room_id = a.id
@@ -331,26 +317,9 @@ func (c *Client) prepareGetRoomByNameV2Stmt() error {
 	return nil
 }
 
-// GetRoomByName fetches a room by name.
+// GetRoomByNameV2 fetches a room by name.
 func (c *Client) GetRoomByNameV2(ctx context.Context, name string, userID string) (*vibe.RoomV2, error) {
-	span, ctx := tracing.StartSpanFromContext(ctx, "GetRoomByName")
-	defer span.End()
-
-	room, err := c.getRoomByName(ctx, name, userID)
-	if err != nil {
-		return nil, fmt.Errorf("error getting room by name: %w", err)
-	}
-
-	room, err = c.fillRoomDetails(ctx, *room, userID)
-	if err != nil {
-		return nil, fmt.Errorf("error filling room details: %w", err)
-	}
-
-	return room, nil
-}
-
-func (c *Client) getRoomByName(ctx context.Context, name string, userID string) (*vibe.RoomV2, error) {
-	span, ctx := tracing.StartSpanFromContext(ctx, "getRoomByName")
+	span, ctx := tracing.StartSpanFromContext(ctx, "GetRoomByNameV2")
 	defer span.End()
 
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -361,6 +330,8 @@ func (c *Client) getRoomByName(ctx context.Context, name string, userID string) 
 		name,
 		userID,
 		c.roomGenerationMaxAttempts,
+		c.enabledProviders,
+		time.Now().UTC().Add(-15*time.Second),
 	)
 
 	var scanned roomRow
@@ -378,29 +349,146 @@ func (c *Client) getRoomByName(ctx context.Context, name string, userID string) 
 		return nil, fmt.Errorf("error converting room row: %w", err)
 	}
 
+	room.UserID = userID
+	room.RoomGenerationMaxDailyCount = c.roomGenerationMaxDailyCount
+	room.RoomGenerationMaxExistingPlaylistItems = c.roomGenerationMaxExistingPlaylistItems
 	return room, nil
 }
 
-type publicRoomRow struct {
-	ID                             sql.NullString
-	Name                           sql.NullString
-	RoomType                       sql.NullString
-	ListenerCount                  sql.NullInt64
-	PlaylistItemCount              sql.NullInt64
-	IsPlaying                      sql.NullBool
-	CurrentItemID                  sql.NullString
-	CurrentItemSourceType          sql.NullString
-	CurrentItemSourceID            sql.NullString
-	CurrentItemProviderURL         sql.NullString
-	CurrentItemTitle               sql.NullString
-	CurrentItemPublisher           sql.NullString
-	CurrentItemThumbnailURL        sql.NullString
-	CurrentItemDuration            sql.NullInt64
-	CurrentItemAddedAt             sql.NullTime
-	CurrentItemPlaybackRestriction sql.NullString
+type roomRow struct {
+	ActiveSources             string
+	UserCount                 int
+	Flagged                   sql.NullBool
+	ID                        sql.NullString
+	Name                      sql.NullString
+	Mode                      sql.NullString
+	RoomType                  sql.NullString
+	HostID                    sql.NullString
+	AdminPasswordHash         sql.NullString
+	CreatedAt                 sql.NullTime
+	SkipAllowed               sql.NullBool
+	DemocraticSkip            sql.NullBool
+	SkipVoteThreshold         sql.NullFloat64
+	MaxContinuousAdds         sql.NullInt64
+	RemoveOnPlay              sql.NullBool
+	AllowDuplicates           sql.NullBool
+	IsRequesterAdmin          sql.NullBool
+	EnabledSources            sql.NullString
+	OnlyAdminAddPlaylistItems sql.NullBool
+	Public                    sql.NullBool
+	PlaylistImport            sql.NullBool
+	IsGenerating              sql.NullBool
+	GenerationCount           sql.NullInt64
+	GenerationError           sql.NullString
 }
 
-// prepareRoomExistsStmt prepares the RoomExistsStatement.
+func (r *roomRow) scanRow(row *sql.Row) error {
+	err := row.Scan(
+		&r.ID,
+		&r.Name,
+		&r.Mode,
+		&r.RoomType,
+		&r.HostID,
+		&r.AdminPasswordHash,
+		&r.CreatedAt,
+		&r.SkipAllowed,
+		&r.DemocraticSkip,
+		&r.SkipVoteThreshold,
+		&r.MaxContinuousAdds,
+		&r.RemoveOnPlay,
+		&r.AllowDuplicates,
+		&r.IsRequesterAdmin,
+		&r.EnabledSources,
+		&r.OnlyAdminAddPlaylistItems,
+		&r.Public,
+		&r.PlaylistImport,
+		&r.IsGenerating,
+		&r.GenerationCount,
+		&r.GenerationError,
+		&r.Flagged,
+		&r.ActiveSources,
+		&r.UserCount,
+	)
+	if err != nil {
+		return fmt.Errorf("error scanning room row: %w", err)
+	}
+
+	return nil
+}
+
+func (r *roomRow) toRoomV2(enabledProviders []string) (*vibe.RoomV2, error) {
+	defaultSettings, err := vibe.DefaultRoomSettingsV2()
+	if err != nil {
+		return nil, fmt.Errorf("error getting default room settings in toRoomV2: %w", err)
+	}
+
+	storedSources := defaultSettings.EnabledSources
+	if r.EnabledSources.Valid {
+		storedSources = []string{}
+		if r.EnabledSources.String != "" {
+			storedSources = strings.Split(r.EnabledSources.String, ",")
+		}
+	}
+
+	settings, err := r.toRoomSettingsV2(storedSources, enabledProviders)
+	if err != nil {
+		return nil, fmt.Errorf("error converting room settings: %w", err)
+	}
+
+	activeSources := []string{}
+	if r.ActiveSources != "" {
+		activeSources = strings.Split(r.ActiveSources, ",")
+	}
+
+	return &vibe.RoomV2{
+		ActiveSources:        activeSources,
+		UserCount:            r.UserCount,
+		Flagged:              r.Flagged.Bool,
+		ID:                   r.ID.String,
+		Name:                 r.Name.String,
+		Mode:                 r.Mode.String,
+		RoomType:             vibe.RoomType(r.RoomType.String),
+		HostID:               r.HostID.String,
+		AdminPasswordHash:    r.AdminPasswordHash.String,
+		HasPassword:          r.AdminPasswordHash.Valid && r.AdminPasswordHash.String != "",
+		IsAdmin:              r.IsRequesterAdmin.Bool,
+		Settings:             *settings,
+		CreatedAt:            r.CreatedAt.Time,
+		IsGenerating:         r.IsGenerating.Bool,
+		GenerationCount:      int(r.GenerationCount.Int64),
+		GenerationError:      vibe.PublicGenerationError(r.GenerationError.String),
+		StoredEnabledSources: storedSources,
+	}, nil
+}
+
+func (r *roomRow) toRoomSettingsV2(
+	storedSources []string,
+	enabledProviders []string,
+) (*vibe.RoomSettingsV2, error) {
+	sources := []string{}
+	for _, source := range storedSources {
+		for _, provider := range enabledProviders {
+			if source == provider {
+				sources = append(sources, source)
+				break
+			}
+		}
+	}
+
+	return &vibe.RoomSettingsV2{
+		SkipAllowed:               r.SkipAllowed.Bool,
+		DemocraticSkip:            r.DemocraticSkip.Bool,
+		SkipVoteThreshold:         r.SkipVoteThreshold.Float64,
+		MaxContinuousAdds:         int(r.MaxContinuousAdds.Int64),
+		RemoveOnPlay:              r.RemoveOnPlay.Bool,
+		AllowDuplicates:           r.AllowDuplicates.Bool,
+		EnabledSources:            sources,
+		OnlyAdminAddPlaylistItems: r.OnlyAdminAddPlaylistItems.Bool,
+		Public:                    r.Public.Bool,
+		PlaylistImport:            r.PlaylistImport.Bool,
+	}, nil
+}
+
 func (c *Client) prepareRoomExistsStmt() error {
 	stmt, err := c.DB.Prepare(`
 		SELECT EXISTS (
@@ -451,198 +539,6 @@ func (r *roomExistsRow) scan(row *sql.Row) error {
 	}
 
 	return nil
-}
-
-type roomRow struct {
-	Flagged                   sql.NullBool
-	ID                        sql.NullString
-	Name                      sql.NullString
-	Mode                      sql.NullString
-	RoomType                  sql.NullString
-	HostID                    sql.NullString
-	AdminPasswordHash         sql.NullString
-	CreatedAt                 sql.NullTime
-	SkipAllowed               sql.NullBool
-	DemocraticSkip            sql.NullBool
-	SkipVoteThreshold         sql.NullFloat64
-	MaxContinuousAdds         sql.NullInt64
-	RemoveOnPlay              sql.NullBool
-	AllowDuplicates           sql.NullBool
-	IsRequesterAdmin          sql.NullBool
-	EnabledSources            sql.NullString
-	OnlyAdminAddPlaylistItems sql.NullBool
-	Public                    sql.NullBool
-	PlaylistImport            sql.NullBool
-	IsGenerating              sql.NullBool
-	GenerationCount           sql.NullInt64
-	GenerationError           sql.NullString
-}
-
-func (r *roomRow) scanRow(row *sql.Row) error {
-	err := row.Scan(
-		&r.ID,
-		&r.Name,
-		&r.Mode,
-		&r.RoomType,
-		&r.HostID,
-		&r.AdminPasswordHash,
-		&r.CreatedAt,
-		&r.SkipAllowed,
-		&r.DemocraticSkip,
-		&r.SkipVoteThreshold,
-		&r.MaxContinuousAdds,
-		&r.RemoveOnPlay,
-		&r.AllowDuplicates,
-		&r.IsRequesterAdmin,
-		&r.EnabledSources,
-		&r.OnlyAdminAddPlaylistItems,
-		&r.Public,
-		&r.PlaylistImport,
-		&r.IsGenerating,
-		&r.GenerationCount,
-		&r.GenerationError,
-		&r.Flagged,
-	)
-	if err != nil {
-		return fmt.Errorf("error scanning room row: %w", err)
-	}
-
-	return nil
-}
-
-func (r *roomRow) toRoomV2(enabledProviders []string) (*vibe.RoomV2, error) {
-	defaultSettings, err := vibe.DefaultRoomSettingsV2()
-	if err != nil {
-		return nil, fmt.Errorf("error getting default room settings in toRoomV2: %w", err)
-	}
-
-	storedSources := defaultSettings.EnabledSources
-	if r.EnabledSources.Valid {
-		storedSources = []string{}
-		if r.EnabledSources.String != "" {
-			storedSources = strings.Split(r.EnabledSources.String, ",")
-		}
-	}
-
-	settings, err := r.toRoomSettingsV2(storedSources, enabledProviders)
-	if err != nil {
-		return nil, fmt.Errorf("error converting room settings: %w", err)
-	}
-
-	return &vibe.RoomV2{
-		Flagged:              r.Flagged.Bool,
-		ID:                   r.ID.String,
-		Name:                 r.Name.String,
-		Mode:                 r.Mode.String,
-		RoomType:             vibe.RoomType(r.RoomType.String),
-		HostID:               r.HostID.String,
-		AdminPasswordHash:    r.AdminPasswordHash.String,
-		HasPassword:          r.AdminPasswordHash.Valid && r.AdminPasswordHash.String != "",
-		IsAdmin:              r.IsRequesterAdmin.Bool,
-		Settings:             *settings,
-		CreatedAt:            r.CreatedAt.Time,
-		IsGenerating:         r.IsGenerating.Bool,
-		GenerationCount:      int(r.GenerationCount.Int64),
-		GenerationError:      vibe.PublicGenerationError(r.GenerationError.String),
-		StoredEnabledSources: storedSources,
-	}, nil
-}
-
-func (r *roomRow) toRoomSettingsV2(
-	storedSources []string,
-	enabledProviders []string,
-) (*vibe.RoomSettingsV2, error) {
-	sources := []string{}
-	for _, source := range storedSources {
-		for _, provider := range enabledProviders {
-			if source == provider {
-				sources = append(sources, source)
-				break
-			}
-		}
-	}
-
-	return &vibe.RoomSettingsV2{
-		SkipAllowed:               r.SkipAllowed.Bool,
-		DemocraticSkip:            r.DemocraticSkip.Bool,
-		SkipVoteThreshold:         r.SkipVoteThreshold.Float64,
-		MaxContinuousAdds:         int(r.MaxContinuousAdds.Int64),
-		RemoveOnPlay:              r.RemoveOnPlay.Bool,
-		AllowDuplicates:           r.AllowDuplicates.Bool,
-		EnabledSources:            sources,
-		OnlyAdminAddPlaylistItems: r.OnlyAdminAddPlaylistItems.Bool,
-		Public:                    r.Public.Bool,
-		PlaylistImport:            r.PlaylistImport.Bool,
-	}, nil
-}
-
-func (c *Client) prepareGetActiveSourcesStmt() error {
-	stmt, err := c.DB.Prepare(`
-		SELECT DISTINCT a.source_type
-		FROM UNNEST($2::TEXT[]) a(source_type)
-		WHERE EXISTS (
-			SELECT 1 FROM playlist_items b
-			WHERE b.room_id = $1 AND b.source_type = a.source_type
-		)
-	`)
-	if err != nil {
-		return fmt.Errorf("error preparing GetActiveSourcesStatement: %w", err)
-	}
-	c.GetActiveSourcesStatement = stmt
-	return nil
-}
-
-func (c *Client) fillActiveSources(ctx context.Context, room vibe.RoomV2) (*vibe.RoomV2, error) {
-	span, ctx := tracing.StartSpanFromContext(ctx, "fillActiveSources")
-	defer span.End()
-
-	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
-	rows, err := c.GetActiveSourcesStatement.QueryContext(
-		cctx,
-		room.ID,
-		c.enabledProviders,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("error in db: get active sources: %w", err)
-	}
-	defer rows.Close()
-
-	sources := []string{}
-	for rows.Next() {
-		var row activeSourceRow
-		err := row.scanRows(rows)
-		if err != nil {
-			return nil, fmt.Errorf("error in db: scan active source: %w", err)
-		}
-		sources = append(sources, row.toSource())
-	}
-
-	err = rows.Err()
-	if err != nil {
-		return nil, fmt.Errorf("error in db: iterate active sources: %w", err)
-	}
-
-	room.ActiveSources = sources
-	return &room, nil
-}
-
-type activeSourceRow struct {
-	Source sql.NullString
-}
-
-func (a *activeSourceRow) scanRows(rows *sql.Rows) error {
-	err := rows.Scan(&a.Source)
-	if err != nil {
-		return fmt.Errorf("error scanning active source row: %w", err)
-	}
-
-	return nil
-}
-
-func (a *activeSourceRow) toSource() string {
-	return a.Source.String
 }
 
 // prepareCreateRoomV2Stmt prepares the CreateRoomV2Statement.
@@ -772,7 +668,7 @@ func (c *Client) CreateRoomV2(
 		room.Mode,
 		room.HostID,
 		room.AdminPasswordHash,
-		room.CreatedAt,
+		room.CreatedAt.UTC(),
 		room.Settings.SkipAllowed,
 		room.Settings.DemocraticSkip,
 		room.Settings.SkipVoteThreshold,
@@ -1451,6 +1347,26 @@ func (c *Client) SearchPublicRoomsV3(
 	return result, nil
 }
 
+type publicRoomRow struct {
+	ID                             sql.NullString
+	Name                           sql.NullString
+	RoomType                       sql.NullString
+	ListenerCount                  sql.NullInt64
+	PlaylistItemCount              sql.NullInt64
+	IsPlaying                      sql.NullBool
+	CurrentItemID                  sql.NullString
+	CurrentItemSourceType          sql.NullString
+	CurrentItemSourceID            sql.NullString
+	CurrentItemProviderURL         sql.NullString
+	CurrentItemTitle               sql.NullString
+	CurrentItemPublisher           sql.NullString
+	CurrentItemThumbnailURL        sql.NullString
+	CurrentItemDuration            sql.NullInt64
+	CurrentItemAddedAt             sql.NullTime
+	CurrentItemPlaybackRestriction sql.NullString
+}
+
+// prepareRoomExistsStmt prepares the RoomExistsStatement.
 type publicRoomResultRow struct {
 	publicRoomRow
 	Total sql.NullInt64

@@ -18,6 +18,12 @@ func (p *PlaybackStateV2) IsEmpty() bool {
 	return p.RoomID == ""
 }
 
+// SetIdle supplies the initial playback state for a room with no stored player.
+func (p *PlaybackStateV2) SetIdle(roomID string) {
+	now := time.Now().UTC()
+	*p = PlaybackStateV2{RoomID: roomID, UpdatedAt: now, ServerTimeMs: int(now.UnixMilli())}
+}
+
 type PlaybackAdvanceV2 struct {
 	Playback               *PlaybackStateV2
 	PreviousPlaylistItemID string

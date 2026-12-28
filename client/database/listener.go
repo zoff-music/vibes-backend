@@ -31,7 +31,7 @@ func (c *Client) prepareCreateListenerUsageStmt() error {
 					WHERE is_cast_receiver
 				) AS active_cast_receivers
 			FROM room_users
-			WHERE last_seen_at > NOW() - INTERVAL '15 SECONDS'
+			WHERE last_seen_at > (NOW() AT TIME ZONE 'UTC') - INTERVAL '15 SECONDS'
 			GROUP BY room_id
 		),
 		listener_usage_q AS (

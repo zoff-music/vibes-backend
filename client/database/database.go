@@ -8,7 +8,8 @@ import (
 	"fmt"
 	"time"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/zoff-music/vibes-backend/config"
 	"github.com/zoff-music/vibes-backend/monitoring/tracing"
 )
@@ -55,10 +56,9 @@ type Client struct {
 	GetPlaylistItemPositionStatement               *sql.Stmt
 	GetItemsV3Statement                            *sql.Stmt
 	GetPlaylistItemStatement                       *sql.Stmt
-	AddPlaylistItemStatement                       *sql.Stmt
+	InsertPlaylistItemStatement                    *sql.Stmt
 	RemovePlaylistItemStatement                    *sql.Stmt
 	VotePlaylistItemStatement                      *sql.Stmt
-	UpdatePlaylistItemAddedAtStatement             *sql.Stmt
 	ClaimPlaylistItemMetadataRefreshStatement      *sql.Stmt
 	SchedulePlaylistItemMetadataRefreshStatement   *sql.Stmt
 	ApplyProviderMetadataStatement                 *sql.Stmt
@@ -75,11 +75,11 @@ type Client struct {
 	DeletePlaylistImportStatement               *sql.Stmt
 
 	// Playback statements
-	GetPlaybackStateV2Statement           *sql.Stmt
+	GetStoredPlaybackStateV2Statement     *sql.Stmt
 	UpsertPlaybackStateV2Statement        *sql.Stmt
-	SkipPlaylistItemStatement             *sql.Stmt
+	AdvancePlaybackV2Statement            *sql.Stmt
 	ProcessNextExpiredPlaybackV2Statement *sql.Stmt
-	StartPlaybackIfIdleV2Statement        *sql.Stmt
+	TryStartPlaybackV2Statement           *sql.Stmt
 
 	// User statements
 	GetUserStatement           *sql.Stmt
@@ -133,7 +133,6 @@ type Client struct {
 	GetStatsV2Statement                *sql.Stmt
 
 	// Additional room statements
-	GetActiveSourcesStatement       *sql.Stmt
 	SearchAdminRoomsV2Statement     *sql.Stmt
 	GetAdminRoomSummaryStatement    *sql.Stmt
 	GetNextRoomNameReviewStatement  *sql.Stmt
@@ -206,10 +205,14 @@ func (c *Client) Init(ctx context.Context, cfg *config.Config) error {
 		c.roomNameReservationTTL = 2 * time.Minute
 	}
 
-	db, err := sql.Open("pgx", cfg.DatabaseURL)
+	dbConfig, err := pgx.ParseConfig(cfg.DatabaseURL)
 	if err != nil {
-		return fmt.Errorf("error in db: open postgres: %w", err)
+		return fmt.Errorf("error parsing Postgres configuration in Init: %w", err)
 	}
+	// Timestamp columns without a time zone store UTC. Keep NOW() and
+	// implicit timestamp conversions consistent on every pooled connection.
+	dbConfig.RuntimeParams["timezone"] = "UTC"
+	db := stdlib.OpenDB(*dbConfig)
 
 	db.SetConnMaxLifetime(cfg.DatabaseMaxLifetime)
 	db.SetConnMaxIdleTime(cfg.DatabaseMaxIdleTime)
@@ -232,7 +235,6 @@ func (c *Client) Init(ctx context.Context, cfg *config.Config) error {
 		c.prepareCreateRoomV2Stmt,
 		c.prepareUpdateRoomV2Stmt,
 		c.prepareProcessNextAbandonedHostStmt,
-		c.prepareGetActiveSourcesStmt,
 		c.prepareSearchAdminRoomsV2Stmt,
 		c.prepareGetAdminRoomSummaryStmt,
 		c.prepareGetNextRoomNameReviewStmt,
@@ -280,10 +282,9 @@ func (c *Client) Init(ctx context.Context, cfg *config.Config) error {
 		c.prepareGetPlaylistItemPositionStmt,
 		c.prepareGetItemsV3Stmt,
 		c.prepareGetPlaylistItemStmt,
-		c.prepareAddPlaylistItemStmt,
+		c.prepareInsertPlaylistItemStmt,
 		c.prepareRemovePlaylistItemStmt,
 		c.prepareVotePlaylistItemStmt,
-		c.prepareUpdatePlaylistItemAddedAtStmt,
 		c.prepareClaimPlaylistItemMetadataRefreshStmt,
 		c.prepareSchedulePlaylistItemMetadataRefreshStmt,
 		c.prepareApplyProviderMetadataStmt,
@@ -298,11 +299,11 @@ func (c *Client) Init(ctx context.Context, cfg *config.Config) error {
 		c.prepareCompletePlaylistImportItemStmt,
 		c.prepareDeletePlaylistImportStmt,
 		// Playback statements
-		c.prepareGetPlaybackStateV2Stmt,
+		c.prepareGetStoredPlaybackStateV2Stmt,
 		c.prepareUpsertPlaybackStateV2Stmt,
-		c.prepareSkipPlaylistItemStmt,
+		c.prepareAdvancePlaybackV2Stmt,
 		c.prepareProcessNextExpiredPlaybackV2Stmt,
-		c.prepareStartPlaybackIfIdleV2Stmt,
+		c.prepareTryStartPlaybackV2Stmt,
 		// User statements
 		c.prepareGetUserStmt,
 		c.prepareGetRoomPasswordStmt,
@@ -398,10 +399,9 @@ func (c *Client) Close() error {
 		c.GetPlaylistItemPositionStatement,
 		c.GetItemsV3Statement,
 		c.GetPlaylistItemStatement,
-		c.AddPlaylistItemStatement,
+		c.InsertPlaylistItemStatement,
 		c.RemovePlaylistItemStatement,
 		c.VotePlaylistItemStatement,
-		c.UpdatePlaylistItemAddedAtStatement,
 		c.UpdatePlaylistItemPlaybackRestrictionStatement,
 		c.ClaimPlaylistItemMetadataRefreshStatement,
 		c.SchedulePlaylistItemMetadataRefreshStatement,
@@ -414,11 +414,11 @@ func (c *Client) Close() error {
 		c.ProcessNextPlaylistImportStatement,
 		c.CompletePlaylistImportItemStatement,
 		c.DeletePlaylistImportStatement,
-		c.GetPlaybackStateV2Statement,
+		c.GetStoredPlaybackStateV2Statement,
 		c.UpsertPlaybackStateV2Statement,
-		c.SkipPlaylistItemStatement,
+		c.AdvancePlaybackV2Statement,
 		c.ProcessNextExpiredPlaybackV2Statement,
-		c.StartPlaybackIfIdleV2Statement,
+		c.TryStartPlaybackV2Statement,
 		c.GetUserStatement,
 		c.GetRoomPasswordStatement,
 		c.ClaimRoomPasswordStatement,
@@ -454,7 +454,6 @@ func (c *Client) Close() error {
 		c.RemoveParticipantStatement,
 		c.CleanInactiveParticipantsStatement,
 		c.GetStatsV2Statement,
-		c.GetActiveSourcesStatement,
 		c.SearchAdminRoomsV2Statement,
 		c.GetAdminRoomSummaryStatement,
 		c.GetNextRoomNameReviewStatement,

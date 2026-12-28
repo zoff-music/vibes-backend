@@ -200,7 +200,7 @@ func (c *Client) GetSessionRooms(ctx context.Context, userID string) ([]vibe.Ses
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	rows, err := c.GetSessionRoomsStatement.QueryContext(cctx, userID, time.Now().Add(-time.Minute))
+	rows, err := c.GetSessionRoomsStatement.QueryContext(cctx, userID, time.Now().UTC().Add(-time.Minute))
 	if err != nil {
 		return nil, fmt.Errorf("error querying GetSessionRooms: %w", err)
 	}

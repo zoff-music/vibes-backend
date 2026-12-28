@@ -774,7 +774,7 @@ func (c *Client) DeleteExpiredRoomGenerations(
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	cutoff := time.Now().Add(-olderThan)
+	cutoff := time.Now().UTC().Add(-olderThan)
 	result, err := c.DeleteExpiredRoomGenerationsStatement.ExecContext(cctx, cutoff)
 	if err != nil {
 		return 0, fmt.Errorf(
@@ -802,7 +802,7 @@ func (c *Client) AddGeneratedPlaylistItem(
 	span, ctx := tracing.StartSpanFromContext(ctx, "AddGeneratedPlaylistItem")
 	defer span.End()
 
-	result, err := c.addPlaylistItem(ctx, playlistItem, false)
+	result, err := c.InsertPlaylistItem(ctx, playlistItem, false)
 	if err != nil {
 		return nil, fmt.Errorf("error adding generated playlist item in AddGeneratedPlaylistItem: %w", err)
 	}
@@ -810,7 +810,7 @@ func (c *Client) AddGeneratedPlaylistItem(
 		return &vibe.GeneratedPlaylistItemResult{}, nil
 	}
 
-	playback, err := c.startPlaybackIfIdleV2(ctx, playlistItem.RoomID)
+	playback, err := c.TryStartPlaybackV2(ctx, playlistItem.RoomID)
 	if err != nil {
 		return nil, fmt.Errorf("error starting generated playback in AddGeneratedPlaylistItem: %w", err)
 	}

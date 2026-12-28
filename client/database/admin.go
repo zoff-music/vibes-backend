@@ -21,7 +21,7 @@ func (c *Client) prepareGetAdminRoomSummaryStmt() error {
 			SELECT a.room_id, COUNT(*) AS user_count
 			FROM room_users a
 			WHERE a.is_active_listener
-			AND a.last_seen_at >= NOW() - INTERVAL '15 SECONDS'
+			AND a.last_seen_at >= (NOW() AT TIME ZONE 'UTC') - INTERVAL '15 SECONDS'
 			AND a.room_id = $2
 			GROUP BY a.room_id
 		),
@@ -277,7 +277,7 @@ func (c *Client) SearchAdminRoomsV2(
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	cutoff := time.Now().Add(-15 * time.Second)
+	cutoff := time.Now().UTC().Add(-15 * time.Second)
 	rows, err := c.SearchAdminRoomsV2Statement.QueryContext(
 		cctx,
 		cutoff,

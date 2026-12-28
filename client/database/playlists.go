@@ -473,7 +473,7 @@ func (c *Client) StartPlaylistPlayback(ctx context.Context, roomID string) (*vib
 	span, ctx := tracing.StartSpanFromContext(ctx, "StartPlaylistPlayback")
 	defer span.End()
 
-	state, err := c.startPlaybackIfIdleV2(ctx, roomID)
+	state, err := c.TryStartPlaybackV2(ctx, roomID)
 	if err != nil {
 		return nil, fmt.Errorf("error starting playlist playback: %w", err)
 	}
@@ -1288,7 +1288,35 @@ func (c *Client) GetPlaylistItem(ctx context.Context, roomID, playlistItemID str
 	return playlistItem, nil
 }
 
-func (c *Client) prepareAddPlaylistItemStmt() error {
+// AddPlaylistItem adds a playlistItem to the queue.
+func (c *Client) AddPlaylistItem(ctx context.Context, playlistItem *vibe.PlaylistItem) (*vibe.AddPlaylistItemResult, error) {
+	span, ctx := tracing.StartSpanFromContext(ctx, "AddPlaylistItem")
+	defer span.End()
+
+	result, err := c.InsertPlaylistItem(ctx, playlistItem, true)
+	if err != nil {
+		return nil, fmt.Errorf("error adding playlistItem in AddPlaylistItem: %w", err)
+	}
+
+	return result, nil
+}
+
+func (c *Client) AddImportedPlaylistItem(
+	ctx context.Context,
+	playlistItem *vibe.PlaylistItem,
+) (*vibe.AddPlaylistItemResult, error) {
+	span, ctx := tracing.StartSpanFromContext(ctx, "AddImportedPlaylistItem")
+	defer span.End()
+
+	result, err := c.InsertPlaylistItem(ctx, playlistItem, false)
+	if err != nil {
+		return nil, fmt.Errorf("error adding imported playlist item: %w", err)
+	}
+
+	return result, nil
+}
+
+func (c *Client) prepareInsertPlaylistItemStmt() error {
 	stmt, err := c.DB.Prepare(`
 		WITH room_config_q AS (
 			SELECT
@@ -1532,57 +1560,33 @@ func (c *Client) prepareAddPlaylistItemStmt() error {
 		WHERE NOT EXISTS (SELECT 1 FROM resolved_playlist_item_q)
 	`)
 	if err != nil {
-		return fmt.Errorf("error preparing AddPlaylistItemStatement: %w", err)
+		return fmt.Errorf("error preparing InsertPlaylistItemStatement: %w", err)
 	}
 
-	c.AddPlaylistItemStatement = stmt
+	c.InsertPlaylistItemStatement = stmt
 
 	return nil
 }
 
-// AddPlaylistItem adds a playlistItem to the queue.
-func (c *Client) AddPlaylistItem(ctx context.Context, playlistItem *vibe.PlaylistItem) (*vibe.AddPlaylistItemResult, error) {
-	span, ctx := tracing.StartSpanFromContext(ctx, "AddPlaylistItem")
-	defer span.End()
-
-	result, err := c.addPlaylistItem(ctx, playlistItem, true)
-	if err != nil {
-		return nil, fmt.Errorf("error adding playlistItem in AddPlaylistItem: %w", err)
-	}
-
-	return result, nil
-}
-
-func (c *Client) AddImportedPlaylistItem(
-	ctx context.Context,
-	playlistItem *vibe.PlaylistItem,
-) (*vibe.AddPlaylistItemResult, error) {
-	span, ctx := tracing.StartSpanFromContext(ctx, "AddImportedPlaylistItem")
-	defer span.End()
-
-	result, err := c.addPlaylistItem(ctx, playlistItem, false)
-	if err != nil {
-		return nil, fmt.Errorf("error adding imported playlist item: %w", err)
-	}
-
-	return result, nil
-}
-
-func (c *Client) addPlaylistItem(
+// InsertPlaylistItem enqueues an item and optionally records its first vote.
+func (c *Client) InsertPlaylistItem(
 	ctx context.Context,
 	playlistItem *vibe.PlaylistItem,
 	addVote bool,
 ) (*vibe.AddPlaylistItemResult, error) {
+	span, ctx := tracing.StartSpanFromContext(ctx, "InsertPlaylistItem")
+	defer span.End()
+
 	if vibe.IsLiveVideo(playlistItem.SourceType, playlistItem.Duration) {
 		return nil, internalerror.ErrLiveVideo{
-			Err: fmt.Errorf("error adding playlistItem in addPlaylistItem: live videos are not supported"),
+			Err: fmt.Errorf("error adding playlistItem in InsertPlaylistItem: live videos are not supported"),
 		}
 	}
 
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	r := c.AddPlaylistItemStatement.QueryRowContext(cctx,
+	r := c.InsertPlaylistItemStatement.QueryRowContext(cctx,
 		playlistItem.RoomID,
 		playlistItem.SourceType,
 		playlistItem.SourceID,
@@ -1602,21 +1606,21 @@ func (c *Client) addPlaylistItem(
 	var row addPlaylistItemRow
 	err := row.scan(r)
 	if err != nil {
-		return nil, fmt.Errorf("error adding playlistItem atomically in addPlaylistItem: %w", err)
+		return nil, fmt.Errorf("error adding playlistItem atomically in InsertPlaylistItem: %w", err)
 	}
 
 	if row.Result.String == addPlaylistItemResultRoomNotFound {
-		return nil, fmt.Errorf("error adding playlistItem in addPlaylistItem: room %s not found", playlistItem.RoomID)
+		return nil, fmt.Errorf("error adding playlistItem in InsertPlaylistItem: room %s not found", playlistItem.RoomID)
 	}
 	if row.Result.String == addPlaylistItemResultProviderDisabled {
-		return nil, fmt.Errorf("error adding playlistItem in addPlaylistItem: provider %s is disabled", playlistItem.SourceType)
+		return nil, fmt.Errorf("error adding playlistItem in InsertPlaylistItem: provider %s is disabled", playlistItem.SourceType)
 	}
 
 	outcome := row.Result.String
 	if outcome != vibe.AddPlaylistItemOutcomeAdded &&
 		outcome != vibe.AddPlaylistItemOutcomeDuplicateVoted &&
 		outcome != vibe.AddPlaylistItemOutcomeDuplicateAlreadyVoted {
-		return nil, fmt.Errorf("error adding playlistItem in addPlaylistItem: unknown outcome %s", outcome)
+		return nil, fmt.Errorf("error adding playlistItem in InsertPlaylistItem: unknown outcome %s", outcome)
 	}
 
 	convertedPlaylistItem, err := row.toPlaylistItem()
@@ -1817,37 +1821,6 @@ func (r *votePlaylistItemRow) scan(row *sql.Row) error {
 	err := row.Scan(&r.Outcome)
 	if err != nil {
 		return fmt.Errorf("error scanning playlistItem vote row: %w", err)
-	}
-
-	return nil
-}
-
-func (c *Client) prepareUpdatePlaylistItemAddedAtStmt() error {
-	stmt, err := c.DB.Prepare(`
-		UPDATE playlist_items
-		SET added_at = NOW()
-		WHERE room_id = $1 AND id = $2
-	`)
-	if err != nil {
-		return fmt.Errorf("error preparing UpdatePlaylistItemAddedAtStatement: %w", err)
-	}
-
-	c.UpdatePlaylistItemAddedAtStatement = stmt
-
-	return nil
-}
-
-// updatePlaylistItemAddedAt updates the added_at timestamp for a playlistItem to treat it as "new"
-func (c *Client) updatePlaylistItemAddedAt(ctx context.Context, roomID, playlistItemID string) error {
-	span, ctx := tracing.StartSpanFromContext(ctx, "updatePlaylistItemAddedAt")
-	defer span.End()
-
-	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
-	_, err := c.UpdatePlaylistItemAddedAtStatement.ExecContext(cctx, roomID, playlistItemID)
-	if err != nil {
-		return fmt.Errorf("error updating playlistItem added_at: %w", err)
 	}
 
 	return nil

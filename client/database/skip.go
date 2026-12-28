@@ -203,7 +203,7 @@ func (c *Client) SkipPlaylistItem(ctx context.Context, roomID, userID string) (*
 	}
 
 	if !room.RequiresSkipVote(userID) {
-		advance, err := c.skipPlaylistItem(ctx, roomID, "", userID)
+		advance, err := c.AdvancePlaybackV2(ctx, roomID, "", userID)
 		if err != nil {
 			return nil, fmt.Errorf("error skipping track in SkipPlaylistItem: %w", err)
 		}
@@ -281,7 +281,7 @@ func (c *Client) SkipPlaylistItem(ctx context.Context, roomID, userID string) (*
 		}, nil
 	}
 
-	advance, err := c.skipPlaylistItem(ctx, roomID, "", userID)
+	advance, err := c.AdvancePlaybackV2(ctx, roomID, "", userID)
 	if err != nil {
 		return nil, fmt.Errorf("error skipping track after vote: %w", err)
 	}

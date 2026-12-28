@@ -178,7 +178,7 @@ func (c *Client) prepareHasActiveParticipantStmt() error {
 			WHERE a.room_id = $1 AND a.id = $2
 				AND a.is_active_listener = TRUE
 				AND a.is_cast_receiver = FALSE
-				AND a.last_seen_at > NOW() - INTERVAL '30 SECONDS'
+				AND a.last_seen_at > (NOW() AT TIME ZONE 'UTC') - INTERVAL '30 SECONDS'
 		)
 	`)
 	if err != nil {
@@ -262,7 +262,7 @@ func (c *Client) GetActiveParticipants(ctx context.Context, roomID string, activ
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	cutoff := time.Now().Add(-activeWithin)
+	cutoff := time.Now().UTC().Add(-activeWithin)
 
 	rows, err := c.GetActiveParticipantsStatement.QueryContext(cctx, roomID, cutoff)
 	if err != nil {
@@ -352,7 +352,7 @@ func (c *Client) GetActiveListenerCounts(ctx context.Context, roomID string, act
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	cutoff := time.Now().Add(-activeWithin)
+	cutoff := time.Now().UTC().Add(-activeWithin)
 
 	row := c.GetActiveListenerCountsStatement.QueryRowContext(cctx, roomID, cutoff)
 
@@ -491,7 +491,7 @@ func (c *Client) CleanInactiveParticipants(ctx context.Context, olderThan time.D
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	cutoff := time.Now().Add(-olderThan)
+	cutoff := time.Now().UTC().Add(-olderThan)
 
 	row := c.CleanInactiveParticipantsStatement.QueryRowContext(cctx, cutoff)
 

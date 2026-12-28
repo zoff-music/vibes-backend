@@ -37,7 +37,7 @@ func (c *Client) UpsertAuthToken(ctx context.Context, userID, provider, code, st
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	_, err := c.UpsertAuthTokenStatement.ExecContext(cctx, userID, provider, code, state, expiresAt)
+	_, err := c.UpsertAuthTokenStatement.ExecContext(cctx, userID, provider, code, state, expiresAt.UTC())
 	if err != nil {
 		return fmt.Errorf("error in db: upsert auth token: %w", err)
 	}
@@ -129,7 +129,7 @@ func (c *Client) UpsertAccessToken(ctx context.Context, userID, provider, access
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	_, err := c.UpsertAccessTokenStatement.ExecContext(cctx, userID, provider, accessToken, refreshToken, expiresAt, refreshExpiresAt)
+	_, err := c.UpsertAccessTokenStatement.ExecContext(cctx, userID, provider, accessToken, refreshToken, expiresAt.UTC(), refreshExpiresAt.UTC())
 	if err != nil {
 		return fmt.Errorf("error in db: upsert access token: %w", err)
 	}
@@ -304,7 +304,7 @@ func (c *Client) SavePendingOAuthState(ctx context.Context, userID, state, codeV
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	expiresAt := time.Now().Add(10 * time.Minute)
+	expiresAt := time.Now().UTC().Add(10 * time.Minute)
 	_, err := c.SavePendingOAuthStateStatement.ExecContext(cctx, userID, state, codeVerifier, expiresAt)
 	if err != nil {
 		return fmt.Errorf("error in db: save pending oauth state: %w", err)
