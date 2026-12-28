@@ -5,6 +5,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -161,7 +162,10 @@ func CreateRemoteControlV2(
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in CreateRemoteControlV2: %v", writeErr)
+		}
 	}
 }
 
@@ -213,7 +217,10 @@ func GetOwnedRemoteControlV2(
 			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(body)
+			_, writeErr := w.Write(body)
+			if writeErr != nil && r.Context().Err() == nil {
+				log.Printf("error writing response in GetOwnedRemoteControlV2: %v", writeErr)
+			}
 			return
 		}
 
@@ -241,7 +248,10 @@ func GetOwnedRemoteControlV2(
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in GetOwnedRemoteControlV2: %v", writeErr)
+		}
 	}
 }
 
@@ -424,7 +434,10 @@ func PairRemoteControlV2(
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in PairRemoteControlV2: %v", writeErr)
+		}
 	}
 }
 
@@ -521,7 +534,10 @@ func GetRemoteControlV2(
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in GetRemoteControlV2: %v", writeErr)
+		}
 	}
 }
 
@@ -819,7 +835,13 @@ func RemoteEventsV2(
 			)
 			return
 		}
-		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", initialEvent.Type, data)
+		_, err = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", initialEvent.Type, data)
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Printf("error writing initial state in RemoteEventsV2: %v", err)
+			}
+			return
+		}
 		flusher.Flush()
 
 		ticker := time.NewTicker(10 * time.Second)
@@ -831,7 +853,13 @@ func RemoteEventsV2(
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				fmt.Fprint(w, ": heartbeat\n\n")
+				_, err = fmt.Fprint(w, ": heartbeat\n\n")
+				if err != nil {
+					if ctx.Err() == nil {
+						log.Printf("error writing heartbeat in RemoteEventsV2: %v", err)
+					}
+					return
+				}
 				flusher.Flush()
 			case data, ok := <-messages:
 				if !ok {
@@ -844,10 +872,17 @@ func RemoteEventsV2(
 				}
 				payload, err := json.Marshal(event)
 				if err != nil {
+					log.Printf("error encoding remote event in RemoteEventsV2: %v", err)
 					return
 				}
 
-				fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event.Type, payload)
+				_, err = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event.Type, payload)
+				if err != nil {
+					if ctx.Err() == nil {
+						log.Printf("error writing event in RemoteEventsV2: %v", err)
+					}
+					return
+				}
 				flusher.Flush()
 			}
 		}

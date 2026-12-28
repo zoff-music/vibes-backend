@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"fmt"
+	"log"
 	"net/http"
 	"time"
 
@@ -131,7 +132,10 @@ func CreateCastingToken(
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in CreateCastingToken: %v", writeErr)
+		}
 	}
 }
 

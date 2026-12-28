@@ -8,6 +8,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"slices"
 	"strconv"
@@ -554,7 +555,10 @@ func GetMCPKey(db vibe.AccessTokenFetcher) http.HandlerFunc {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in GetMCPKey: %v", writeErr)
+		}
 	}
 }
 
@@ -661,7 +665,10 @@ func CreateMCPKey(db vibe.AccessTokenUpserterGetter, limits vibe.RateLimitChecke
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in CreateMCPKey: %v", writeErr)
+		}
 	}
 }
 
@@ -721,6 +728,9 @@ func DeleteMCPKey(db vibe.AccessTokenUpserterGetter) http.HandlerFunc {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in DeleteMCPKey: %v", writeErr)
+		}
 	}
 }

@@ -207,7 +207,10 @@ func AdminLogin(
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in AdminLogin: %v", writeErr)
+		}
 	}
 }
 
@@ -250,7 +253,10 @@ func AdminSession() http.HandlerFunc {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in AdminSession: %v", writeErr)
+		}
 	}
 }
 
@@ -307,7 +313,10 @@ func AdminLogout(deleter vibe.SessionModeratorDeleter) http.HandlerFunc {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in AdminLogout: %v", writeErr)
+		}
 	}
 }
 
@@ -380,7 +389,10 @@ func AdminSearchUsage(
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in AdminSearchUsage: %v", writeErr)
+		}
 	}
 }
 
@@ -419,7 +431,10 @@ func AdminUsers(lister vibe.AdminUserLister) http.HandlerFunc {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in AdminUsers: %v", writeErr)
+		}
 	}
 }
 
@@ -528,7 +543,10 @@ func AdminCreateUser(
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in AdminCreateUser: %v", writeErr)
+		}
 	}
 }
 
@@ -826,6 +844,9 @@ func AdminChangelogReactions(db vibe.AdminChangelogReactionSearcher) http.Handle
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in AdminChangelogReactions: %v", writeErr)
+		}
 	}
 }

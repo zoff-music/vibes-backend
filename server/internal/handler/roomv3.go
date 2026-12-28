@@ -420,7 +420,10 @@ func AddItemV3(
 		}
 
 		w.WriteHeader(status)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in AddItemV3: %v", writeErr)
+		}
 
 		// Activity is best-effort after the playlistItem and playback changes succeed.
 		if result.Outcome == vibe.AddPlaylistItemOutcomeDuplicateAlreadyVoted {
@@ -929,7 +932,10 @@ func GetItemsV3(db vibe.ItemsV3Fetcher) http.HandlerFunc {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in GetItemsV3: %v", writeErr)
+		}
 	}
 }
 
@@ -1690,7 +1696,10 @@ func GetPublicRoomsV3(db vibe.PublicRoomsV3Searcher) http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in GetPublicRoomsV3: %v", writeErr)
+		}
 	}
 }
 
@@ -1815,6 +1824,9 @@ func GetRoomsV3(db vibe.RoomsV3Fetcher) http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "private, no-store")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in GetRoomsV3: %v", writeErr)
+		}
 	}
 }

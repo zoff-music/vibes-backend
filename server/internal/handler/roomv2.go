@@ -155,7 +155,10 @@ func CreateSessionV2(
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in CreateSessionV2: %v", writeErr)
+		}
 
 		if !isFirstTimeSetup {
 			return
@@ -268,7 +271,10 @@ func DeleteRoomAdminSessionV2(db vibe.RoomAdminSessionV2Deleter) http.HandlerFun
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in DeleteRoomAdminSessionV2: %v", writeErr)
+		}
 	}
 }
 
@@ -517,7 +523,10 @@ func CreateRoomV2(
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in CreateRoomV2: %v", writeErr)
+		}
 	}
 }
 
@@ -575,7 +584,10 @@ func GetRoomV2(
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in GetRoomV2: %v", writeErr)
+		}
 	}
 }
 
@@ -761,7 +773,10 @@ func UpdateRoomSettingsV2(
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in UpdateRoomSettingsV2: %v", writeErr)
+		}
 
 		changes := []string{}
 		if req.Settings != nil && previousSettings.RemoveOnPlay != updated.Settings.RemoveOnPlay &&
@@ -1170,7 +1185,10 @@ func SkipPlaylistItem(
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in SkipPlaylistItem: %v", writeErr)
+		}
 
 		if result.AlreadyVoted || (!result.Skipped && !result.Voted) {
 			return
@@ -1580,7 +1598,10 @@ func AddPlaylistV2(
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusAccepted)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in AddPlaylistV2: %v", writeErr)
+		}
 	}
 }
 
@@ -1892,7 +1913,10 @@ func CreateGeneratedRoomV2(
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in CreateGeneratedRoomV2: %v", writeErr)
+		}
 	}
 }
 

@@ -83,7 +83,10 @@ func AdminListenerUsage(
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in AdminListenerUsage: %v", writeErr)
+		}
 	}
 }
 

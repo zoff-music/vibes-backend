@@ -118,7 +118,10 @@ func CreateGeneration(creator vibe.GenerationCreator) http.HandlerFunc {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusAccepted)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in CreateGeneration: %v", writeErr)
+		}
 	}
 }
 
@@ -194,7 +197,10 @@ func GetGeneration(fetcher vibe.GenerationFetcher) http.HandlerFunc {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in GetGeneration: %v", writeErr)
+		}
 	}
 }
 
@@ -360,7 +366,10 @@ func CreateRoomGeneration(
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusAccepted)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in CreateRoomGeneration: %v", writeErr)
+		}
 	}
 }
 

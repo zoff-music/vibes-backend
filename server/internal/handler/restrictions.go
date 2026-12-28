@@ -81,8 +81,21 @@ func ModerateRoom(db vibe.ModerationUpdater, events vibe.RoomEventV3Notifier) ht
 		if err != nil {
 			log.Printf("error broadcasting room moderation: %v", err)
 		}
+		body, err := json.Marshal(req)
+		if err != nil {
+			handleError(
+				w,
+				fmt.Errorf("error encoding moderation response in ModerateRoom: %w", err),
+				http.StatusInternalServerError,
+				true,
+			)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(req)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in ModerateRoom: %v", writeErr)
+		}
 	}
 }
 
@@ -130,7 +143,20 @@ func AdminModeration(db vibe.ModerationLister) http.HandlerFunc {
 			)
 			return
 		}
+		body, err := json.Marshal(entries)
+		if err != nil {
+			handleError(
+				w,
+				fmt.Errorf("error encoding moderation response in AdminModeration: %w", err),
+				http.StatusInternalServerError,
+				true,
+			)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(entries)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in AdminModeration: %v", writeErr)
+		}
 	}
 }

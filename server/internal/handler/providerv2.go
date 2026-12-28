@@ -131,7 +131,10 @@ func GetYouTubeItemV2(
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in GetYouTubeItemV2: %v", writeErr)
+		}
 	}
 }
 
@@ -199,7 +202,10 @@ func GetSoundCloudItemV2(
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in GetSoundCloudItemV2: %v", writeErr)
+		}
 	}
 }
 
@@ -276,7 +282,10 @@ func ResolveSoundCloudItemV2(
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in ResolveSoundCloudItemV2: %v", writeErr)
+		}
 	}
 }
 
@@ -434,7 +443,10 @@ func GetYouTubePlaylistV2(
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in GetYouTubePlaylistV2: %v", writeErr)
+		}
 	}
 }
 
@@ -584,6 +596,9 @@ func ResolveSoundCloudPlaylistV2(
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		_, writeErr := w.Write(body)
+		if writeErr != nil && r.Context().Err() == nil {
+			log.Printf("error writing response in ResolveSoundCloudPlaylistV2: %v", writeErr)
+		}
 	}
 }
