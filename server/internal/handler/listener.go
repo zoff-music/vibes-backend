@@ -1,11 +1,14 @@
 package handler
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/zoff-music/vibes-backend/vibe"
@@ -98,4 +101,60 @@ func (h *TrackListenerUsage) Handle(ctx context.Context, _ []byte) error {
 	}
 
 	return nil
+}
+
+const adminListenerPageSize = 15
+
+// AdminListeners lists active listeners by room.
+// @Summary List active listeners
+// @Tags admin
+// @Produce json
+// @Param from query int false "First row (zero-based)"
+// @Param to query int false "Last row (inclusive, maximum 15 rows)"
+// @Success 200 {object} vibe.AdminListenerPage
+// @Failure 400,401,403,500 {object} vibe.ErrorResponse
+// @Router /api/v1/admin/listeners [get]
+func AdminListeners(db vibe.AdminListenerLister, cache vibe.ListenerClientFetcher) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		params := r.URL.Query()
+		from, err := strconv.Atoi(cmp.Or(params.Get("from"), "0"))
+		if err != nil || from < 0 || from > math.MaxInt-adminListenerPageSize {
+			handleError(
+				w,
+				fmt.Errorf("error validating first listener row"),
+				http.StatusBadRequest,
+				false,
+			)
+			return
+		}
+		to, err := strconv.Atoi(cmp.Or(params.Get("to"), strconv.Itoa(from+adminListenerPageSize-1)))
+		if err != nil || to < from || to-from >= adminListenerPageSize {
+			handleError(
+				w,
+				fmt.Errorf("error validating last listener row"),
+				http.StatusBadRequest,
+				false,
+			)
+			return
+		}
+		entries, err := db.ListAdminListeners(r.Context(), from, to)
+		if err != nil {
+			handleError(
+				w,
+				fmt.Errorf("error listing active listeners: %w", err),
+				http.StatusInternalServerError,
+				true,
+			)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		err = cache.LoadListenerClients(r.Context(), entries.Entries)
+		if err != nil {
+			log.Printf("error loading listener clients: %v", err)
+		}
+		err = json.NewEncoder(w).Encode(entries)
+		if err != nil {
+			log.Printf("error encoding active listeners: %v", err)
+		}
+	}
 }

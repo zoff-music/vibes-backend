@@ -119,3 +119,57 @@ func (c *Client) adminListenerUsageCacheKey() string {
 	key := c.getKeyWithPrefix("admin:listeners:usage:v2")
 	return key
 }
+
+func (c *Client) listenerClientKey(roomID, userID string) string {
+	key := c.getKeyWithPrefix(fmt.Sprintf("listener:client:%d:%s:%s", len(roomID), roomID, userID))
+	return key
+}
+
+func (c *Client) CacheListenerClient(ctx context.Context, roomID, userID string, client vibe.ListenerClient) error {
+	span, ctx := tracing.StartSpanFromContext(ctx, "CacheListenerClient")
+	defer span.End()
+	if c.Redis == nil {
+		return nil
+	}
+	cctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	connection, err := c.Redis.GetContext(cctx)
+	if err != nil {
+		return fmt.Errorf("error getting listener cache connection: %w", err)
+	}
+	defer connection.Close()
+	_, err = redis.DoContext(connection, cctx, "SET", c.listenerClientKey(roomID, userID), string(client), "EX", 120)
+	if err != nil {
+		return fmt.Errorf("error storing listener client: %w", err)
+	}
+	return nil
+}
+
+func (c *Client) LoadListenerClients(ctx context.Context, entries []vibe.AdminListener) error {
+	span, ctx := tracing.StartSpanFromContext(ctx, "LoadListenerClients")
+	defer span.End()
+	if c.Redis == nil || len(entries) == 0 {
+		return nil
+	}
+	cctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	connection, err := c.Redis.GetContext(cctx)
+	if err != nil {
+		return fmt.Errorf("error getting listener cache connection: %w", err)
+	}
+	defer connection.Close()
+	keys := make(redis.Args, 0, len(entries))
+	for _, entry := range entries {
+		keys = keys.Add(c.listenerClientKey(entry.RoomID, entry.UserID))
+	}
+	clients, err := redis.Strings(redis.DoContext(connection, cctx, "MGET", keys...))
+	if err != nil {
+		return fmt.Errorf("error loading listener clients: %w", err)
+	}
+	for i, client := range clients {
+		if entries[i].Client != vibe.ListenerCast && client != "" {
+			entries[i].Client = vibe.ListenerClient(client)
+		}
+	}
+	return nil
+}

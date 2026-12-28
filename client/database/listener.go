@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -314,4 +315,68 @@ func (r *roomListenerUsageRow) toRoomListenerUsagePoint() (*vibe.RoomListenerUsa
 			Listeners: int(r.Listeners.Int64),
 		},
 	}, nil
+}
+
+func (c *Client) prepareListAdminListenersStmt() error {
+	stmt, err := c.DB.Prepare(`
+		WITH active_q AS (
+			SELECT a.id, a.room_id, a.is_cast_receiver, a.cast_owner_id, b.name AS room_name
+			FROM room_users a
+			JOIN rooms b ON b.id = a.room_id
+			WHERE (a.is_active_listener OR a.is_cast_receiver)
+				AND a.last_seen_at >= (NOW() AT TIME ZONE 'UTC') - INTERVAL '15 seconds'
+		), page_q AS (
+			SELECT a.*
+			FROM active_q a
+			ORDER BY a.room_name, a.room_id, a.id
+			LIMIT $1 OFFSET $2
+		), entries_q AS (
+			SELECT a.id, COALESCE(NULLIF(b.name, ''), 'Listener') AS name,
+				CASE WHEN a.is_cast_receiver THEN 'cast' ELSE 'unknown' END AS client,
+				a.room_name AS "roomName", a.room_id AS "roomId"
+			FROM page_q a
+			LEFT JOIN sessions b ON b.id = CASE WHEN a.is_cast_receiver THEN a.cast_owner_id ELSE a.id END
+		)
+		SELECT (SELECT COUNT(*) FROM active_q),
+			to_json(ARRAY(SELECT a FROM entries_q a ORDER BY a."roomName", a."roomId", a.id))
+	`)
+	if err != nil {
+		return fmt.Errorf("error preparing ListAdminListeners: %w", err)
+	}
+	c.ListAdminListenersStatement = stmt
+	return nil
+}
+
+func (c *Client) ListAdminListeners(ctx context.Context, from, to int) (*vibe.AdminListenerPage, error) {
+	span, ctx := tracing.StartSpanFromContext(ctx, "ListAdminListeners")
+	defer span.End()
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	result := vibe.AdminListenerPage{From: from, To: from}
+	row := c.ListAdminListenersStatement.QueryRowContext(cctx, to-from+1, from)
+	var entries []byte
+	err := row.Scan(&result.Total, &entries)
+	if err != nil {
+		return nil, fmt.Errorf("error querying ListAdminListeners: %w", err)
+	}
+	var records []adminListenerRow
+	err = json.Unmarshal(entries, &records)
+	if err != nil {
+		return nil, fmt.Errorf("error decoding ListAdminListeners: %w", err)
+	}
+	result.Entries = make([]vibe.AdminListener, len(records))
+	for i, record := range records {
+		result.Entries[i] = record.AdminListener
+		result.Entries[i].UserID = record.ID
+	}
+	result.Count = len(result.Entries)
+	if result.Count > 0 {
+		result.To = from + result.Count - 1
+	}
+	return &result, nil
+}
+
+type adminListenerRow struct {
+	vibe.AdminListener
+	ID string `json:"id"`
 }
