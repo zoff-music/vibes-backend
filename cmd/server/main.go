@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"os"
 
 	"github.com/zoff-music/vibes-backend/config"
 	"github.com/zoff-music/vibes-backend/server"
@@ -22,18 +21,16 @@ func main() {
 }
 
 func run() error {
-	// Enable debug logging if DEBUG=TRUE
-	if os.Getenv("DEBUG") == "TRUE" || os.Getenv("DEBUG") == "true" {
-		// Standard log doesn't have levels, just print that debug is enabled
-		log.Println("Debug logging enabled")
-	}
-
 	log.Println("Starting ...")
 
 	ctx := context.Background()
 	serverConfig, err := config.LoadConfig()
 	if err != nil {
 		return fmt.Errorf("error loading config: %w", err)
+	}
+
+	if serverConfig.Debug {
+		log.Println("Debug logging enabled")
 	}
 
 	var s server.Server

@@ -205,7 +205,7 @@ func TestMetadataSourceJobs(t *testing.T) {
 				if err != nil {
 					t.Fatalf("job %d: %v", job, err)
 				}
-				if len(affected.RoomIDs) == 0 {
+				if affected.IsEmpty() {
 					t.Fatal("no affected rooms")
 				}
 			}

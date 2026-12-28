@@ -88,7 +88,7 @@ func (c *Client) GetNextRoomNameReview(ctx context.Context) (*vibe.RoomNameRevie
 		return nil, fmt.Errorf("error iterating room name review: %w", err)
 	}
 
-	if len(review.Rooms) == 0 {
+	if review.IsEmpty() {
 		return nil, internalerror.ErrExpected{
 			Err: internalerror.ErrNonRecoverable{
 				Err: fmt.Errorf("error claiming room name review: no rooms requiring review"),

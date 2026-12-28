@@ -16,6 +16,7 @@ import (
 
 // Config contains environment variables.
 type Config struct {
+	Debug                  bool   `envconfig:"DEBUG" default:"false"`
 	PlausibleEndpoint      string `envconfig:"PLAUSIBLE_ENDPOINT" default:"https://analytics.zoff.me/api/event"`
 	PlausibleDomain        string `envconfig:"PLAUSIBLE_DOMAIN" default:"zoff.me"`
 	DocumentationDirectory string `envconfig:"DOCUMENTATION_DIRECTORY" default:"./static/swagger"`

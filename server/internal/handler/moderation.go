@@ -19,20 +19,17 @@ func (h *ReviewRoomNames) Handle(ctx context.Context, _ []byte) error {
 		return fmt.Errorf("error claiming room name review: %w", err)
 	}
 
-	result, err := h.AI.ReviewRoomNames(ctx, review.Rooms)
+	result, err := h.AI.ReviewRoomNames(ctx, *review)
 	if err != nil {
 		return fmt.Errorf("error reviewing room names: %w", err)
 	}
 
-	err = h.DB.CompleteRoomNameReview(ctx, &vibe.RoomNameReview{
-		StartedAt: review.StartedAt,
-		Rooms:     result,
-	})
+	err = h.DB.CompleteRoomNameReview(ctx, result)
 	if err != nil {
 		return fmt.Errorf("error completing room name review: %w", err)
 	}
 
-	for _, room := range result {
+	for _, room := range result.Rooms {
 		err = h.Events.NotifyAdminRoomChange(ctx, room.ID)
 		if err != nil {
 			return fmt.Errorf("error notifying moderated admin room: %w", err)

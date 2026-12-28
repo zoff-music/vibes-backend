@@ -32,6 +32,7 @@ func TestEnvironmentFiles(t *testing.T) {
 			}
 			t.Chdir(dir)
 			t.Setenv("DATABASE_URL", "postgres://localhost/fixture")
+			t.Setenv("DEBUG", "true")
 			t.Setenv("REDIS_URL", "redis://localhost")
 			t.Setenv("COOKIE_SECRET", uuid.NewString())
 			if tt.file != "" {
@@ -51,7 +52,7 @@ func TestEnvironmentFiles(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cfg.DatabaseURL != "postgres://localhost/fixture" {
+			if !cfg.Debug || cfg.DatabaseURL != "postgres://localhost/fixture" {
 				t.Fatal("process setting was overridden")
 			}
 		})

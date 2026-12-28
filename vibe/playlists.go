@@ -106,6 +106,10 @@ type MetadataAffectedRooms struct {
 	RoomIDs []string
 }
 
+func (r *MetadataAffectedRooms) IsEmpty() bool {
+	return len(r.RoomIDs) == 0
+}
+
 type PlaylistItemMetadataExpiry struct {
 	RoomID string
 }

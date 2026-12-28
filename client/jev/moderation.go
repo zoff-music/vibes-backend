@@ -13,17 +13,18 @@ import (
 	"github.com/zoff-music/vibes-backend/vibe"
 )
 
-func (c *Client) ReviewRoomNames(ctx context.Context, rooms []vibe.RoomNameDecision) ([]vibe.RoomNameDecision, error) {
+func (c *Client) ReviewRoomNames(ctx context.Context, review vibe.RoomNameReview) (*vibe.RoomNameReview, error) {
 	span, ctx := tracing.StartSpanFromContext(ctx, "ReviewRoomNames")
 	defer span.End()
 
 	if !c.Enabled {
 		return nil, fmt.Errorf("error reviewing room names: JEV is not configured")
 	}
-	if len(rooms) == 0 {
+	if review.IsEmpty() {
 		return nil, fmt.Errorf("error reviewing room names: no rooms supplied")
 	}
 
+	rooms := review.Rooms
 	request := reviewRequest{
 		Model:     c.Model,
 		State:     make(map[string]string, len(rooms)),
@@ -88,7 +89,7 @@ func (c *Client) ReviewRoomNames(ctx context.Context, rooms []vibe.RoomNameDecis
 		}
 	}
 
-	return decisions, nil
+	return &vibe.RoomNameReview{StartedAt: review.StartedAt, Rooms: decisions}, nil
 }
 
 type reviewRequest struct {
