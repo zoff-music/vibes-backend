@@ -114,7 +114,7 @@ const adminListenerPageSize = 15
 // @Success 200 {object} vibe.AdminListenerPage
 // @Failure 400,401,403,500 {object} vibe.ErrorResponse
 // @Router /api/v1/admin/listeners [get]
-func AdminListeners(db vibe.AdminListenerLister, cache vibe.ListenerClientFetcher) http.HandlerFunc {
+func AdminListeners(db vibe.AdminListenerLister) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		params := r.URL.Query()
 		from, err := strconv.Atoi(cmp.Or(params.Get("from"), "0"))
@@ -148,10 +148,6 @@ func AdminListeners(db vibe.AdminListenerLister, cache vibe.ListenerClientFetche
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		err = cache.LoadListenerClients(r.Context(), entries.Entries)
-		if err != nil {
-			log.Printf("error loading listener clients: %v", err)
-		}
 		err = json.NewEncoder(w).Encode(entries)
 		if err != nil {
 			log.Printf("error encoding active listeners: %v", err)

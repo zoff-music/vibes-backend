@@ -135,7 +135,6 @@ type RoomBatchEventV3Notifier interface {
 }
 
 type RoomEventV3ReplayNotifier interface {
-	ListenerClientCacher
 	ReplaySubscriber
 	RoomEventV3Notifier
 	RoomBatchEventV3Notifier

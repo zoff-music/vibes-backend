@@ -34,7 +34,7 @@ Non-negotiable conventions. Follow strictly.
 
 ```
 client/                    # External integrations
-├── database/              # SQLite client
+├── database/              # PostgreSQL client
 │   ├── database.go        # Client struct and Init
 │   ├── rooms.go           # Room operations
 │   ├── songs.go           # Queue operations
@@ -132,6 +132,12 @@ func GetRoom(rf vibe.RoomFetcher) http.HandlerFunc {
 }
 ```
 
+## Data ownership
+
+- PostgreSQL is the source of truth for sessions, room membership, listener clients and devices, permissions, queues, playback and all other application state. Persist changes in PostgreSQL before broadcasting them. Add reversible schema changes in `zoff-music/vibes-migrator` and deploy them before dependent backend changes.
+- Use Redis for expiring caches of data recoverable from PostgreSQL or an upstream provider, inter-pod events, bounded replay history, rate limits and short-lived coordination leases. Never use a Redis key as the only record of application state, even with a TTL or to avoid a database query.
+- Design for cache eviction and replay gaps. Rebuild from the authoritative source or request fresh provider verification. A missing cache entry must never grant access or lose committed data. Test cold-cache behavior and keep session data out of event payloads.
+
 ## Database Pattern
 
 **No transactions** - each query must be atomic (single statement).
@@ -149,8 +155,8 @@ func (c *Client) prepareGetRoomStmt() error {
                COALESCE(COUNT(ru.id), 0) as user_count
         FROM rooms r
         LEFT JOIN room_settings rs ON r.id = rs.room_id
-        LEFT JOIN room_users ru ON r.id = ru.room_id AND ru.last_seen_at > datetime('now', '-15 seconds')
-        WHERE r.id = ?
+        LEFT JOIN room_users ru ON r.id = ru.room_id AND ru.last_seen_at > (NOW() AT TIME ZONE 'UTC') - INTERVAL '15 seconds'
+        WHERE r.id = $1
         GROUP BY r.id
     `)
     if err != nil {
@@ -432,7 +438,7 @@ Backend uses these environment variables:
 ```bash
 # Required
 PORT=8080
-DATABASE_PATH=./data/db/vibes.db
+DATABASE_URL=postgres://localhost/vibes
 YOUTUBE_API_KEY=your-youtube-api-key
 
 # Optional OAuth
