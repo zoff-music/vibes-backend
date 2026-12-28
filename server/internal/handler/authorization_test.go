@@ -17,13 +17,13 @@ import (
 )
 
 type playlistOAuthFixture struct {
-	vibe.CodeValidatorUpserter // Any call to durable token storage fails the test.
-	state                      string
-	verifier                   string
-	sourceHash                 string
-	grantKey                   string
-	storedToken                string
-	deadline                   time.Time
+	authProvider, tokenProvider string
+	state                       string
+	verifier                    string
+	sourceHash                  string
+	grantKey                    string
+	storedToken                 string
+	deadline                    time.Time
 }
 
 func (f *playlistOAuthFixture) SavePendingOAuthState(_ context.Context, _, state, verifier string) error {
@@ -97,6 +97,9 @@ func TestPlaylistOAuthCallback(t *testing.T) {
 				}
 				return
 			}
+			if f.authProvider != "" || f.tokenProvider != "" {
+				t.Fatal("playlist-only grant persisted account credentials")
+			}
 			if f.sourceHash != playlistHash(tt.provider+"."+tt.source) || f.storedToken != "provider-access" || time.Until(f.deadline) > 5*time.Minute || result.Header().Get("Cache-Control") != "no-store" {
 				t.Fatal("invalid import authorization")
 			}
@@ -114,6 +117,51 @@ func TestPlaylistOAuthCallback(t *testing.T) {
 			OAuthCallback(f, map[string]vibe.OAuthExchanger{tt.provider: f})(replay, callback)
 			if replay.Code != http.StatusBadRequest {
 				t.Fatal("callback accepted a replay")
+			}
+		})
+	}
+}
+
+func (f *playlistOAuthFixture) UpsertAuthToken(_ context.Context, _, provider, _, _ string, _ time.Time) error {
+	f.authProvider = provider
+	return nil
+}
+
+func (f *playlistOAuthFixture) UpsertAccessToken(_ context.Context, _, provider, _, _ string, _, _ time.Time) error {
+	f.tokenProvider = provider
+	return nil
+}
+
+func TestAccountOAuthCallback(t *testing.T) {
+	type callbackTest struct {
+		name, provider, destination string
+		status                      int
+	}
+	tests := []callbackTest{
+		{"YouTube", "youtube", "/callback?status=success&provider=youtube", http.StatusTemporaryRedirect},
+		{"SoundCloud", "soundcloud", "/callback?status=success&provider=soundcloud", http.StatusTemporaryRedirect},
+		{"unsupported provider", "unknown", "", http.StatusNotFound},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &playlistOAuthFixture{state: tt.provider + ".state"}
+			ctx := context.WithValue(t.Context(), helper.SessionKey, vibe.SessionPayload{UserID: "initiator", AuthType: "cookie"})
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/?code=provider-code&state="+url.QueryEscape(f.state), nil)
+			req = mux.SetURLVars(req, map[string]string{"provider": tt.provider})
+			response := httptest.NewRecorder()
+			callback := OAuthCallback(f, map[string]vibe.OAuthExchanger{tt.provider: f})
+			callback(response, req)
+			if response.Code != tt.status || response.Header().Get("Location") != tt.destination {
+				t.Fatalf("unexpected callback status or destination: %d %s", response.Code, response.Header().Get("Location"))
+			}
+			if tt.status == http.StatusNotFound {
+				if f.authProvider != "" || f.tokenProvider != "" {
+					t.Fatal("unknown provider wrote credentials")
+				}
+				return
+			}
+			if f.authProvider != tt.provider || f.tokenProvider != tt.provider {
+				t.Fatal("credential provider mismatch")
 			}
 		})
 	}

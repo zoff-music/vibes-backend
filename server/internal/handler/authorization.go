@@ -175,8 +175,15 @@ func Authorize(db vibe.PendingOAuthStateSaver, providers map[string]vibe.OAuthAu
 func OAuthCallback(db vibe.CodeValidatorUpserter, providers map[string]vibe.OAuthExchanger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		providerName := mux.Vars(r)["provider"]
+		var destination string
+		switch providerName {
+		case vibe.SourceTypeSoundCloud:
+			destination = "/callback?status=success&provider=soundcloud"
+		case vibe.SourceTypeYouTube:
+			destination = "/callback?status=success&provider=youtube"
+		}
 		oa, ok := providers[providerName]
-		if !ok || oa == nil {
+		if !ok || oa == nil || destination == "" {
 			handleError(
 				w,
 				fmt.Errorf("error selecting provider in OAuthCallback"),
@@ -351,12 +358,7 @@ func OAuthCallback(db vibe.CodeValidatorUpserter, providers map[string]vibe.OAut
 			return
 		}
 
-		http.Redirect(
-			w,
-			r,
-			fmt.Sprintf("/callback?status=success&provider=%s", providerName),
-			http.StatusTemporaryRedirect,
-		)
+		http.Redirect(w, r, destination, http.StatusTemporaryRedirect)
 	}
 }
 
