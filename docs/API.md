@@ -328,7 +328,7 @@ page of at most 100 items, or omit both to request the full list.
 #### List Active Listeners
 `GET /api/v1/admin/listeners`
 
-Requires an admin session. Returns listener names, room names and room IDs grouped by room for active listeners seen within 15 seconds. Cast receivers use the owner’s name. The client label comes from the room stream and is informational only. Unidentified clients display as unknown. Remote controllers and standalone MCP tool calls do not register listeners. The zero-based inclusive `from` and `to` parameters default to rows 0–14 and accept up to 15 rows. The response includes `entries`, `from`, `to`, `count` and `total`.
+Requires an admin session. Returns listener names, room names and room IDs grouped by room for active listeners seen within 15 seconds. Cast receivers use the owner’s name. The backend derives client and device categories from authenticated sessions, embed context and user agents. It ignores client query labels. These categories are estimates and never authorize access. Generic OkHttp connections cannot distinguish Android phones from TVs. PostgreSQL stores only the categories on each presence heartbeat. Remote controllers and standalone MCP tool calls do not register listeners. The zero-based inclusive `from` and `to` parameters default to rows 0–14 and accept up to 15 rows. The response includes `entries`, `from`, `to`, `count` and `total`.
 
 ---
 

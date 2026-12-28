@@ -55,6 +55,7 @@ type AdminAuthResult struct {
 type SessionPayload struct {
 	UserID string `json:"user_id"`
 	IsNew  bool   `json:"-"`
+	Embed  bool   `json:"-"`
 	// Only the internal signed cookie used by the MCP adapter sets this.
 	MCP bool `json:"mcp,omitempty"`
 	// AuthType indicates how this session was authenticated.

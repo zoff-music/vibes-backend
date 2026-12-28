@@ -90,40 +90,78 @@ const ListenerWeb ListenerClient = "web"
 const ListenerTV ListenerClient = "tv"
 const ListenerEmbed ListenerClient = "embed"
 
-// ListenerClientForStream is display metadata only. Reserved clients require a signed session.
-func ListenerClientForStream(session SessionPayload, reported string, agent string) ListenerClient {
-	switch {
-	case session.AuthType == "cast":
-		return ListenerCast
-	case session.MCP:
-		return ListenerMCP
-	}
-	switch client := ListenerClient(reported); client {
-	case ListenerWeb, ListenerMobile, ListenerDesktop, ListenerTV, ListenerEmbed:
-		return client
-	}
-	switch {
-	case strings.Contains(agent, "ZoffDesktop/"):
-		return ListenerDesktop
-	case strings.Contains(agent, "ZoffMobile/"):
-		return ListenerMobile
-	case strings.Contains(agent, "ZoffTV/"):
-		return ListenerTV
-	default:
-		return ListenerUnknown
-	}
+const ListenerOkHTTP ListenerClient = "okhttp"
+
+type ListenerDevice string
+
+const DeviceUnknown ListenerDevice = "unknown"
+const DeviceIOS ListenerDevice = "ios"
+const DeviceAndroid ListenerDevice = "android"
+const DeviceAndroidTV ListenerDevice = "android-tv"
+const DeviceTizen ListenerDevice = "tizen"
+const DeviceMacOS ListenerDevice = "macos"
+const DeviceWindows ListenerDevice = "windows"
+const DeviceLinux ListenerDevice = "linux"
+const DeviceChromeOS ListenerDevice = "chromeos"
+
+type ListenerConnection struct {
+	Client ListenerClient
+	Device ListenerDevice
 }
 
-type ListenerClientCacher interface {
-	CacheListenerClient(ctx context.Context, roomID, userID string, client ListenerClient) error
-}
-
-type ListenerClientFetcher interface {
-	LoadListenerClients(ctx context.Context, entries []AdminListener) error
+// ClassifyListener uses the authenticated transport first. Browser and device
+// hints are estimates for display only and must never grant permissions.
+func ClassifyListener(session SessionPayload, agent string) ListenerConnection {
+	connection := ListenerConnection{Client: ListenerUnknown, Device: DeviceUnknown}
+	if session.AuthType == "cast" {
+		connection.Client = ListenerCast
+		return connection
+	}
+	if session.MCP {
+		connection.Client = ListenerMCP
+		return connection
+	}
+	ua := strings.ToLower(agent)
+	switch {
+	case strings.Contains(ua, "tizen"):
+		connection.Device = DeviceTizen
+	case strings.Contains(ua, "android tv"), strings.Contains(ua, "androidtv"), strings.Contains(ua, "google tv"):
+		connection.Device = DeviceAndroidTV
+	case strings.Contains(ua, "android"):
+		connection.Device = DeviceAndroid
+	case strings.Contains(ua, "iphone"), strings.Contains(ua, "ipad"), strings.Contains(ua, "ipod"):
+		connection.Device = DeviceIOS
+	case strings.Contains(ua, "windows nt"):
+		connection.Device = DeviceWindows
+	case strings.Contains(ua, "macintosh"):
+		connection.Device = DeviceMacOS
+	case strings.Contains(ua, "cros "):
+		connection.Device = DeviceChromeOS
+	case strings.Contains(ua, "linux"):
+		connection.Device = DeviceLinux
+	}
+	switch {
+	case session.Embed:
+		connection.Client = ListenerEmbed
+	case strings.Contains(ua, "zoffdesktop/"):
+		connection.Client = ListenerDesktop
+	case strings.Contains(ua, "zofftv/"), strings.HasPrefix(ua, "me.zoff.tv/"), connection.Device == DeviceTizen, connection.Device == DeviceAndroidTV:
+		connection.Client = ListenerTV
+	case strings.Contains(ua, "zoffmobile/"), strings.HasPrefix(ua, "me.zoff.mobile/"):
+		connection.Client = ListenerMobile
+	case strings.HasPrefix(ua, "zoff") && strings.Contains(ua, "cfnetwork/"):
+		connection.Client = ListenerMobile
+		connection.Device = DeviceIOS
+	case strings.HasPrefix(ua, "okhttp/"):
+		connection.Client = ListenerOkHTTP
+	case strings.HasPrefix(ua, "mozilla/"):
+		connection.Client = ListenerWeb
+	}
+	return connection
 }
 
 type AdminListener struct {
-	UserID   string         `json:"-"`
+	Device   ListenerDevice `json:"device"`
 	Client   ListenerClient `json:"client"`
 	Name     string         `json:"name"`
 	RoomName string         `json:"roomName"`

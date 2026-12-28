@@ -44,6 +44,6 @@ type InactiveParticipantCleaner interface {
 
 // RoomEventParticipantFetcherUpdater maintains listener presence for room events.
 type RoomEventParticipantFetcherUpdater interface {
-	UpdateParticipant(ctx context.Context, roomID, userID string, isActiveListener bool, isCastReceiver bool, castOwnerID string) error
+	UpdateParticipant(ctx context.Context, roomID, userID string, isActiveListener bool, isCastReceiver bool, castOwnerID string, connection ListenerConnection) error
 	GetRoomPresence(ctx context.Context, roomID string, activeWithin time.Duration) (*RoomPresence, error)
 }

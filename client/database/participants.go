@@ -18,9 +18,11 @@ func (c *Client) prepareUpdateParticipantStmt() error {
 			last_seen_at,
 			is_active_listener,
 			is_cast_receiver,
-			cast_owner_id
+			cast_owner_id,
+			listener_client,
+			listener_device
 		)
-		SELECT a.id, $2, (NOW() AT TIME ZONE 'UTC'), $3, $4, $5
+		SELECT a.id, $2, (NOW() AT TIME ZONE 'UTC'), $3, $4, $5, $6, $7
 		FROM rooms a
 		WHERE a.id = $1
 		FOR KEY SHARE OF a
@@ -28,7 +30,9 @@ func (c *Client) prepareUpdateParticipantStmt() error {
 		last_seen_at = (NOW() AT TIME ZONE 'UTC'),
 		is_active_listener = $3,
 		is_cast_receiver = $4,
-		cast_owner_id = $5
+		cast_owner_id = $5,
+		listener_client = $6,
+		listener_device = $7
 	`)
 	if err != nil {
 		return fmt.Errorf("error preparing UpdateParticipantStatement: %w", err)
@@ -45,6 +49,7 @@ func (c *Client) UpdateParticipant(
 	isActiveListener bool,
 	isCastReceiver bool,
 	castOwnerID string,
+	connection vibe.ListenerConnection,
 ) error {
 	span, ctx := tracing.StartSpanFromContext(ctx, "UpdateParticipant")
 	defer span.End()
@@ -59,6 +64,8 @@ func (c *Client) UpdateParticipant(
 		isActiveListener,
 		isCastReceiver,
 		castOwnerID,
+		connection.Client,
+		connection.Device,
 	)
 	if err != nil {
 		return fmt.Errorf("error updating participant: %w", err)

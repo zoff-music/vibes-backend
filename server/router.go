@@ -146,7 +146,7 @@ func (s *Server) setupRoutes() {
 		apiV1.HandleFunc("/admin/restrictions", handler.AdminModeration(s.DB)).Methods(http.MethodGet, http.MethodOptions).Name("AdminModeration")
 		apiV1.HandleFunc("/admin/messages/usage", handler.AdminMessageUsage(s.DB)).Methods(http.MethodGet, http.MethodOptions).Name("AdminMessageUsage")
 		apiV1.HandleFunc("/admin/searches/usage", handler.AdminSearchUsage(s.DB, s.Redis)).Methods(http.MethodGet, http.MethodOptions).Name("AdminSearchUsage")
-		apiV1.HandleFunc("/admin/listeners", handler.AdminListeners(s.DB, s.Redis)).Methods(http.MethodGet, http.MethodOptions).Name("AdminListeners")
+		apiV1.HandleFunc("/admin/listeners", handler.AdminListeners(s.DB)).Methods(http.MethodGet, http.MethodOptions).Name("AdminListeners")
 		apiV1.HandleFunc("/admin/listeners/usage", handler.AdminListenerUsage(s.DB, s.Redis)).Methods(http.MethodGet, http.MethodOptions).Name("AdminListenerUsage")
 		apiV2.HandleFunc("/admin/rooms/{id}", handler.AdminUpdateRoomV2(s.DB, s.Redis)).Methods(http.MethodPatch, http.MethodOptions).Name("AdminUpdateRoomV2")
 		apiV2.HandleFunc("/admin/rooms/{id}", handler.AdminDeleteRoomV2(s.DB, s.Redis)).Methods(http.MethodDelete, http.MethodOptions).Name("AdminDeleteRoomV2")

@@ -187,6 +187,7 @@ func (m *SessionMiddleware) Middleware(next http.Handler) http.Handler {
 			}
 		}
 
+		payload.Embed = embedRequest
 		ctx := context.WithValue(r.Context(), helper.SessionKey, payload)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})

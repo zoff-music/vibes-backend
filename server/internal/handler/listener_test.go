@@ -19,11 +19,7 @@ func (f *adminListenerFixture) ListAdminListeners(_ context.Context, from, to in
 	f.called = true
 	f.from = from
 	f.to = to
-	return &vibe.AdminListenerPage{Entries: []vibe.AdminListener{{UserID: "private-session", Name: "Alex", RoomName: "Music", Client: vibe.ListenerMobile}}}, nil
-}
-
-func (f *adminListenerFixture) LoadListenerClients(context.Context, []vibe.AdminListener) error {
-	return nil
+	return &vibe.AdminListenerPage{Entries: []vibe.AdminListener{{Name: "Alex", RoomName: "Music", Client: vibe.ListenerMobile}}}, nil
 }
 
 func TestAdminListeners(t *testing.T) {
@@ -47,14 +43,14 @@ func TestAdminListeners(t *testing.T) {
 			fixture := adminListenerFixture{}
 			w := httptest.NewRecorder()
 			r := httptest.NewRequest(http.MethodGet, "/api/v1/admin/listeners?"+tt.query, nil)
-			AdminListeners(&fixture, &fixture).ServeHTTP(w, r)
+			AdminListeners(&fixture).ServeHTTP(w, r)
 			if tt.invalid {
 				if w.Code != http.StatusBadRequest || fixture.called {
 					t.Fatalf("invalid range returned %d, called=%t", w.Code, fixture.called)
 				}
 				return
 			}
-			if strings.Contains(w.Body.String(), "private-session") || !strings.Contains(w.Body.String(), `"client":"mobile"`) {
+			if strings.Contains(w.Body.String(), "userId") || !strings.Contains(w.Body.String(), `"client":"mobile"`) {
 				t.Fatalf("unexpected response: %s", w.Body.String())
 			}
 			if w.Code != http.StatusOK || !fixture.called || fixture.from != tt.from || fixture.to != tt.to {
