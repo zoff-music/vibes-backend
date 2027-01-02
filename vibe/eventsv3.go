@@ -22,7 +22,7 @@ type RoomEventV3Payload struct {
 // IsPlaylistEvent classifies the v3 payload after replay and vote compaction.
 func (v RoomEventV3Payload) IsPlaylistEvent() bool {
 	switch v.Type {
-	case PlaylistItemsSnapshot, PlaylistItemAdded, PlaylistItemRemoved, PlaylistItemUpdated:
+	case PlaylistChanged, PlaylistItemsSnapshot, PlaylistItemAdded, PlaylistItemRemoved, PlaylistItemUpdated:
 		return true
 	}
 	return false

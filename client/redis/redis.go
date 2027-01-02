@@ -73,6 +73,7 @@ func (c *Client) Init(ctx context.Context, cfg *config.Config) error {
 		return fmt.Errorf("error pinging redis: %w", err)
 	}
 	c.events = &eventStreams{
+		prefix:    c.Prefix,
 		pool:      c.Redis,
 		maxEvents: cfg.RoomEventReplayMaxEvents,
 		maxAge:    cfg.RoomEventReplayMaxAge,
@@ -107,3 +108,15 @@ func closeConnection(connection redis.Conn) {
 		log.Printf("error releasing Redis connection: %v", err)
 	}
 }
+
+// Check the cache and elect at most one provider lookup in a single round trip.
+// Only forced metadata checks discard a previously verified value.
+const claimCacheFillScript = `
+if ARGV[1] == '1' then redis.call('DEL', KEYS[1]) end
+local cached = redis.call('GET', KEYS[1])
+if cached then return {cached, ''} end
+if redis.call('SET', KEYS[2], ARGV[2], 'NX', 'PX', 60000) then
+ return {'', ARGV[2]}
+end
+return {'', ''}
+`

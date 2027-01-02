@@ -129,7 +129,7 @@ func (c *Client) NotifyAdminRoomChange(ctx context.Context, roomID string) error
 		return fmt.Errorf("error marshaling admin room change: %w", err)
 	}
 
-	err = c.appendEvent(ctx, vibe.AdminRoomChangesTopic, data)
+	err = c.events.append(ctx, streamEntry{topic: vibe.AdminRoomChangesTopic, data: data})
 	if err != nil {
 		return fmt.Errorf("error publishing admin room change: %w", err)
 	}
@@ -149,7 +149,7 @@ func (c *Client) NotifyAdminRoomDeparture(ctx context.Context, roomID string) er
 		return fmt.Errorf("error marshaling admin room departure: %w", err)
 	}
 
-	err = c.appendEvent(ctx, vibe.AdminRoomChangesTopic, data)
+	err = c.events.append(ctx, streamEntry{topic: vibe.AdminRoomChangesTopic, data: data})
 	if err != nil {
 		return fmt.Errorf("error publishing admin room departure: %w", err)
 	}

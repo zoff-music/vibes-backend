@@ -34,7 +34,8 @@ sequenceDiagram
     API-->>Platform: Search results
 ```
 
-Concurrent requests for the same search wait briefly for the claim holder's
-result. A second cache check after claiming avoids repeating a completed
-request. Search results and verified item metadata have separate lifetimes.
+Redis checks the cache and grants a single expiring lookup claim in one
+operation. Requests for the same normalized query, provider and room type
+share the result. A waiting request releases its Redis connection between
+checks. Search results and verified item metadata have separate lifetimes.
 A cached search can supply fresh item entries for subsequent queue operations.

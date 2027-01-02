@@ -35,7 +35,6 @@ type AbandonedPlaylistImportItemDeleter interface {
 }
 
 type PlaylistImportProcessor interface {
-	GetPlaylistItems(ctx context.Context, roomID string) ([]PlaylistItem, error)
 	ProcessNextPlaylistImport(
 		ctx context.Context,
 		retryAfter time.Duration,
@@ -116,7 +115,6 @@ type PlaylistItemMetadataExpiry struct {
 
 type PlaylistItemMetadataExpiryFetcher interface {
 	ExpirePlaylistItemMetadata(ctx context.Context) (*PlaylistItemMetadataExpiry, error)
-	PlaylistItemsFetcher
 	PlaybackV2Fetcher
 }
 
@@ -133,7 +131,6 @@ type PlaylistItemMetadataRefreshStorage interface {
 		refreshInterval time.Duration,
 	) (*MetadataAffectedRooms, error)
 	DeferPlaylistItemMetadataRefresh(ctx context.Context, refresh PlaylistItemMetadataRefresh, retryAfter time.Duration) error
-	PlaylistItemsFetcher
 	PlaybackV2Fetcher
 }
 
@@ -165,10 +162,6 @@ type PlaylistItemsFetcher interface {
 
 type PlaylistItemPositionFetcher interface {
 	GetPlaylistItemPosition(ctx context.Context, roomID, playlistItemID string) (*PlaylistItemPositionUpdate, error)
-}
-
-type PlaylistItemFetcher interface {
-	GetPlaylistItem(ctx context.Context, roomID string, playlistItemID string) (*PlaylistItem, error)
 }
 
 type AddPlaylistItemRequest struct {
@@ -220,8 +213,17 @@ type PlaylistItemAdder interface {
 	AddPlaylistItem(ctx context.Context, item *PlaylistItem) (*AddPlaylistItemResult, error)
 }
 
+type RemovedPlaylistItem struct {
+	ID    string
+	Title string
+}
+
+func (r *RemovedPlaylistItem) IsEmpty() bool {
+	return r.ID == ""
+}
+
 type PlaylistItemRemover interface {
-	RemovePlaylistItem(ctx context.Context, roomID, playlistItemID string) error
+	RemovePlaylistItem(ctx context.Context, roomID, playlistItemID string) (*RemovedPlaylistItem, error)
 }
 
 type PlaylistItemVoter interface {
@@ -233,14 +235,12 @@ type PlaylistItemQueueAdder interface {
 	PlaylistItemAdder
 	PlaylistItemPositionFetcher
 	RoomV2Fetcher
-	PlaybackV2Controller
+	PlaybackV2Starter
 }
 
 type PlaylistItemQueueRemover interface {
 	SessionProfileFetcherCreator
-	PlaylistItemFetcher
 	PlaylistItemRemover
-	PlaylistItemsFetcher
 	RoomV2Fetcher
 }
 

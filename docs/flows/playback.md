@@ -10,9 +10,12 @@ Play, pause and seek affect only the local player in server mode. The backend
 rejects shared commands with `403`. A [paired remote](remote.md) can target
 one player without changing playback for the room.
 
-The playback worker advances playing items in **both** modes. It checks for
-a due item every 100 ms, starting 100 ms before the scheduled end. Paused
-items do not advance.
+The playback worker advances playing items in **both** modes. It checks every
+100 ms while idle and waits 50 ms after a successful advance. An item becomes
+eligible 100 ms before its scheduled end. The worker prioritizes rooms with
+active listeners or Cast receivers, then the oldest playback updates. It
+checks the current duration while claiming a single row and skips rows held
+by other workers. Paused items do not advance.
 
 ```mermaid
 sequenceDiagram

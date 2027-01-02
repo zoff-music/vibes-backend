@@ -30,13 +30,14 @@ sequenceDiagram
         API->>DB: Stage ordered items in one insert
         API->>DB: Publish import only if the count matches
         API-->>App: 202 with importId and queuedCount
-        loop Every 100 ms while work is available
+        loop Check after 500 ms idle or 100 ms after processing an item
             Worker->>DB: Claim one pending item with a retry lease
             Worker->>DB: Add item or resolve its existing identity
             DB-->>Worker: Playlist item and playback result
             opt New item or retry
                 Worker->>Events: Publish queue changes and any playback update
-                Events-->>App: Queue delta or retry snapshot via SSE
+                Events-->>API: Queue delta or change signal on retry
+                API-->>App: Deliver queue updates for the selected SSE mode
             end
             Worker->>DB: Complete pending item after successful publication
         end
@@ -51,8 +52,8 @@ when the first item arrives.
 
 Failed event publication leaves the pending item available for a bounded retry.
 A retry resolves the existing item ID even in rooms that allow duplicates and
-publishes a current queue snapshot. If completion fails after publication,
-the next attempt can safely refresh the queue.
+publishes a queue change signal. Full-queue subscribers receive the current
+PostgreSQL snapshot and paged subscribers can reload their visible range.
 
 ## Scheduled metadata checks
 
@@ -70,7 +71,8 @@ queue removal and playback updates, as do missing, live, and made-for-kids video
 
 Each claim leases all matching playlist entries together, including duplicates
 in other rooms. One provider result updates or removes those entries atomically,
-then publishes one queue snapshot and playback update per affected room. A
+then publishes a queue change signal and playback update for each room with a
+visible change. Unchanged metadata only advances the refresh deadline. A
 PostgreSQL regression test with 200,000 entries and 5,000 unique IDs verifies
 exactly 5,000 scheduled jobs, with no duplicate jobs left due. Provider namespaces
 remain separate. Advisory and row locks coordinate concurrent backend pods.

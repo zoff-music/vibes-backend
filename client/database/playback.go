@@ -178,39 +178,39 @@ func (c *Client) GetPlaybackStateV2(ctx context.Context, roomID string) (*vibe.P
 
 // prepareProcessNextExpiredPlaybackV2Stmt prepares the ProcessNextExpiredPlaybackV2Statement.
 func (c *Client) prepareProcessNextExpiredPlaybackV2Stmt() error {
-	// Keep the duration lookup bounded per playing room so Postgres can use the playlist item primary key.
+	// Rank only playback IDs first. Check the current item, settings and duration
+	// while claiming the first eligible row, skipping other workers' locks.
 	stmt, err := c.DB.Prepare(`
-		WITH locked_playback_q AS (
-			SELECT
-				a.room_id,
-				a.current_playlist_item_id,
-				COALESCE(c.remove_on_play, FALSE) AS remove_on_play
+		WITH listeners_q AS (
+			SELECT room_id, COUNT(*) AS listener_count
+			FROM room_users
+			WHERE last_seen_at > (NOW() AT TIME ZONE 'UTC') - INTERVAL '15 SECONDS'
+			AND (is_active_listener OR is_cast_receiver)
+			GROUP BY room_id
+		),
+		due_q AS MATERIALIZED (
+			SELECT a.room_id
 			FROM playback_state a
-			JOIN rooms b ON a.room_id = b.id
-			JOIN room_settings c ON c.room_id = b.id
-			JOIN LATERAL (
-				SELECT e.duration
-				FROM playlist_items e
-				WHERE e.id = a.current_playlist_item_id
-				LIMIT 1
-			) d ON TRUE
-			WHERE a.is_playing
-			AND COALESCE(a.review_at, '-infinity'::timestamptz) <= NOW()
-			AND (b.mode = 'server' OR b.mode = 'host')
-			AND ((EXTRACT(EPOCH FROM (NOW() - a.updated_at)) * 1000) + a.position_ms) >= d.duration::BIGINT * 1000 - 100
-			ORDER BY (
-				SELECT COUNT(*)
-				FROM room_users f
-				WHERE f.room_id = a.room_id
-				AND f.last_seen_at > (NOW() AT TIME ZONE 'UTC') - INTERVAL '15 SECONDS'
-				AND (
-					COALESCE(f.is_active_listener, FALSE)
-					OR COALESCE(f.is_cast_receiver, FALSE)
-				)
-			) DESC,
-			a.updated_at ASC
+			LEFT JOIN listeners_q b ON b.room_id = a.room_id
+			WHERE a.is_playing AND COALESCE(a.review_at, '-infinity'::timestamptz) <= NOW()
+			ORDER BY COALESCE(b.listener_count, 0) DESC, a.updated_at, a.room_id
+		),
+		locked_playback_q AS (
+			SELECT b.room_id, b.current_playlist_item_id, b.remove_on_play
+			FROM due_q a
+			CROSS JOIN LATERAL (
+				SELECT c.room_id, c.current_playlist_item_id, COALESCE(e.remove_on_play, FALSE) AS remove_on_play
+				FROM playback_state c
+				JOIN rooms d ON d.id = c.room_id
+				JOIN room_settings e ON e.room_id = c.room_id
+				JOIN playlist_items f ON f.id = c.current_playlist_item_id AND f.room_id = c.room_id
+				WHERE c.room_id = a.room_id AND c.is_playing
+				AND d.mode IN ('server', 'host')
+				AND COALESCE(c.review_at, '-infinity'::timestamptz) <= NOW()
+				AND EXTRACT(EPOCH FROM (NOW() - c.updated_at)) * 1000 + c.position_ms >= f.duration::BIGINT * 1000 - 100
+				FOR UPDATE OF c SKIP LOCKED
+			) b
 			LIMIT 1
-			FOR UPDATE OF a SKIP LOCKED
 		),
 		cleared_skip_votes_q AS (
 			DELETE FROM skip_votes a
@@ -501,39 +501,33 @@ func (c *Client) prepareAdvancePlaybackV2Stmt() error {
 			RETURNING 1
 		),
 		next_playlist_item_q AS (
-			SELECT
-				a.id,
-				a.room_id,
-				a.source_type,
-				a.source_id,
-				a.provider_url,
-				a.playback_restriction,
-				a.title,
-				a.publisher,
-				a.thumbnail_url,
-				a.duration,
-				a.added_by,
-				COALESCE(
-					(SELECT d.name FROM sessions d WHERE d.id = a.added_by),
-					a.added_by_nickname
-				) AS added_by_nickname,
-				CASE
-					WHEN a.id = b.current_playlist_item_id AND NOT b.remove_on_play THEN NOW()
-					ELSE a.added_at
-				END AS added_at,
-				COUNT(c.user_id) AS vote_count
-			FROM playlist_items a
-			JOIN locked_playback_q b ON b.room_id = a.room_id
-			LEFT JOIN playlist_item_votes c
-			ON a.id = c.playlist_item_id
-			AND a.room_id = c.room_id
-			AND a.id IS DISTINCT FROM b.current_playlist_item_id
-			WHERE NOT (b.remove_on_play AND a.id = b.current_playlist_item_id)
-			AND ($3 = '' OR a.id != $3)
-			AND a.source_type = ANY($2::TEXT[])
-			GROUP BY a.id, a.room_id, a.source_type, a.source_id, a.provider_url, a.playback_restriction, a.title, a.publisher, a.thumbnail_url, a.duration, a.added_by, a.added_by_nickname, a.added_at, b.current_playlist_item_id, b.remove_on_play
-			ORDER BY vote_count DESC, MAX(c.created_at) ASC, added_at ASC
-			LIMIT 1
+			SELECT b.id, a.room_id, b.added_at, b.vote_count
+			FROM locked_playback_q a
+			CROSS JOIN LATERAL (
+				-- Only three candidates can lead after clearing the current item's votes.
+				(SELECT d.id, d.added_at, COUNT(*) AS vote_count, MAX(c.created_at) AS last_vote_at
+				 FROM playlist_item_votes c
+				 JOIN playlist_items d ON d.id = c.playlist_item_id AND d.room_id = c.room_id
+				 WHERE c.room_id = a.room_id AND c.playlist_item_id IS DISTINCT FROM a.current_playlist_item_id
+				 AND d.source_type = ANY($2::TEXT[])
+				 GROUP BY d.id
+				 ORDER BY vote_count DESC, last_vote_at, d.added_at, d.id
+				 LIMIT 1)
+				UNION ALL
+				(SELECT c.id, c.added_at, 0, NULL
+				 FROM playlist_items c
+				 WHERE c.room_id = a.room_id AND c.id IS DISTINCT FROM a.current_playlist_item_id
+				 AND c.source_type = ANY($2::TEXT[])
+				 ORDER BY c.added_at, c.id
+				 LIMIT 1)
+				UNION ALL
+				SELECT c.id, NOW(), 0, NULL
+				FROM playlist_items c
+				WHERE $3 = '' AND NOT a.remove_on_play AND c.id = a.current_playlist_item_id
+				AND c.room_id = a.room_id AND c.source_type = ANY($2::TEXT[])
+				ORDER BY vote_count DESC, last_vote_at, added_at, id
+				LIMIT 1
+			) b
 		),
 		updated_playback_q AS (
 			UPDATE playback_state a
@@ -554,24 +548,26 @@ func (c *Client) prepareAdvancePlaybackV2Stmt() error {
 			a.updated_at,
 			b.id,
 			b.room_id,
-			b.source_type,
-			b.source_id,
-			b.provider_url,
-			b.playback_restriction,
-			b.title,
-			b.publisher,
-			b.thumbnail_url,
-			b.duration,
-			b.added_by,
+			c.source_type,
+			c.source_id,
+			c.provider_url,
+			c.playback_restriction,
+			c.title,
+			c.publisher,
+			c.thumbnail_url,
+			c.duration,
+			c.added_by,
 			COALESCE(
-				(SELECT c.name FROM sessions c WHERE c.id = b.added_by),
-				b.added_by_nickname
+				d.name,
+				c.added_by_nickname
 			) AS added_by_nickname,
 			b.added_at,
 			COALESCE(b.vote_count, 0) AS vote_count,
 			(SELECT current_playlist_item_id FROM locked_playback_q) AS previous_playlist_item_id
 		FROM updated_playback_q a
 		LEFT JOIN next_playlist_item_q b ON b.id = a.current_playlist_item_id
+		LEFT JOIN playlist_items c ON c.id = b.id
+		LEFT JOIN sessions d ON d.id = c.added_by
 	`)
 	if err != nil {
 		return fmt.Errorf("error preparing AdvancePlaybackV2Statement: %w", err)
@@ -719,33 +715,25 @@ func (c *Client) prepareTryStartPlaybackV2Stmt() error {
 			FOR UPDATE OF a SKIP LOCKED
 		),
 		next_playlist_item_q AS (
-			SELECT
-				a.id,
-				a.room_id,
-				a.source_type,
-				a.source_id,
-				a.provider_url,
-				a.playback_restriction,
-				a.title,
-				a.publisher,
-				a.thumbnail_url,
-				a.duration,
-				a.added_by,
-				COALESCE(
-					(SELECT d.name FROM sessions d WHERE d.id = a.added_by),
-					a.added_by_nickname
-				) AS added_by_nickname,
-				a.added_at,
-				COUNT(c.user_id) AS vote_count
-			FROM playlist_items a
-			JOIN locked_playback_q b ON b.room_id = a.room_id
-			LEFT JOIN playlist_item_votes c
-			ON a.id = c.playlist_item_id
-			AND a.room_id = c.room_id
-			WHERE a.source_type = ANY($2::TEXT[])
-			GROUP BY a.id, a.room_id, a.source_type, a.source_id, a.provider_url, a.playback_restriction, a.title, a.publisher, a.thumbnail_url, a.duration, a.added_by, a.added_by_nickname, a.added_at
-			ORDER BY vote_count DESC, MAX(c.created_at) ASC, a.added_at ASC
-			LIMIT 1
+			SELECT b.id, a.room_id, b.added_at, b.vote_count
+			FROM locked_playback_q a
+			CROSS JOIN LATERAL (
+				(SELECT d.id, d.added_at, COUNT(*) AS vote_count, MAX(c.created_at) AS last_vote_at
+				 FROM playlist_item_votes c
+				 JOIN playlist_items d ON d.id = c.playlist_item_id AND d.room_id = c.room_id
+				 WHERE c.room_id = a.room_id AND d.source_type = ANY($2::TEXT[])
+				 GROUP BY d.id
+				 ORDER BY vote_count DESC, last_vote_at, d.added_at, d.id
+				 LIMIT 1)
+				UNION ALL
+				(SELECT c.id, c.added_at, 0, NULL
+				 FROM playlist_items c
+				 WHERE c.room_id = a.room_id AND c.source_type = ANY($2::TEXT[])
+				 ORDER BY c.added_at, c.id
+				 LIMIT 1)
+				ORDER BY vote_count DESC, last_vote_at, added_at, id
+				LIMIT 1
+			) b
 		),
 		updated_playback_q AS (
 			INSERT INTO playback_state (room_id, current_playlist_item_id, is_playing, position_ms, updated_at)
@@ -773,23 +761,25 @@ func (c *Client) prepareTryStartPlaybackV2Stmt() error {
 			a.updated_at,
 			b.id,
 			b.room_id,
-			b.source_type,
-			b.source_id,
-			b.provider_url,
-			b.playback_restriction,
-			b.title,
-			b.publisher,
-			b.thumbnail_url,
-			b.duration,
-			b.added_by,
+			c.source_type,
+			c.source_id,
+			c.provider_url,
+			c.playback_restriction,
+			c.title,
+			c.publisher,
+			c.thumbnail_url,
+			c.duration,
+			c.added_by,
 			COALESCE(
-				(SELECT c.name FROM sessions c WHERE c.id = b.added_by),
-				b.added_by_nickname
+				d.name,
+				c.added_by_nickname
 			) AS added_by_nickname,
 			b.added_at,
 			COALESCE(b.vote_count, 0) AS vote_count
 		FROM updated_playback_q a
 		JOIN next_playlist_item_q b ON b.id = a.current_playlist_item_id
+		JOIN playlist_items c ON c.id = b.id
+		LEFT JOIN sessions d ON d.id = c.added_by
 	`)
 	if err != nil {
 		return fmt.Errorf("error preparing TryStartPlaybackV2Statement: %w", err)

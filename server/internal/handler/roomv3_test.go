@@ -67,8 +67,8 @@ func TestRoomEventsV3Selection(t *testing.T) {
 	tests := []roomStreamCase{
 		{name: "default snapshot and item events", full: true, members: true},
 		{name: "full replay without members", query: "playlist=full&members=false", full: true, replay: true},
-		{name: "paged queue", query: "playlist=changes&members=false", signals: 5},
-		{name: "paged replay with members", query: "playlist=changes", replay: true, signals: 4, members: true},
+		{name: "paged queue", query: "playlist=changes&members=false", signals: 6},
+		{name: "paged replay with members", query: "playlist=changes", replay: true, signals: 5, members: true},
 		{name: "playback only", query: "playlist=none&members=false"},
 		{name: "playback replay", query: "playlist=none&members=true", replay: true, members: true},
 		{name: "unknown playlist selection", query: "playlist=other", invalid: true},
@@ -92,6 +92,10 @@ func TestRoomEventsV3Selection(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			changed, err := json.Marshal(true)
+			if err != nil {
+				t.Fatal(err)
+			}
 			events := []vibe.RoomEventV3{
 				{ID: "1701-0", Type: vibe.PlaylistItemsUpdate, Payload: queue},
 				{ID: "1702-0", Type: vibe.PlaylistItemsUpdate, Payload: queue, Compact: &vibe.RoomEventV3Payload{Type: vibe.PlaylistItemUpdated, Payload: item}},
@@ -99,6 +103,7 @@ func TestRoomEventsV3Selection(t *testing.T) {
 				{ID: "1704-0", Type: vibe.PlaylistItemRemoved, Payload: item},
 				{ID: "1705-0", Type: vibe.UsersUpdate, Payload: count},
 				{ID: "1706-0", Type: vibe.MembersUpdate, Payload: members},
+				{ID: "1707-0", Type: vibe.PlaylistChanged, Payload: changed},
 			}
 			f := &roomStreamFixture{snapshot: !tt.replay, events: make(chan []byte, len(events))}
 			for _, event := range events {
@@ -127,7 +132,7 @@ func TestRoomEventsV3Selection(t *testing.T) {
 			if strings.Contains(body, "current track") == tt.replay || strings.Contains(body, "member name") != tt.members {
 				t.Fatalf("unexpected playback or member delivery: %s", body)
 			}
-			if (f.queueReads == 1) != (tt.full && !tt.replay) || strings.Contains(body, "queued track") != (tt.full && !tt.replay) ||
+			if (f.queueReads > 0) != tt.full || strings.Contains(body, "queued track") != tt.full ||
 				strings.Contains(body, "bulk update") != tt.full || strings.Contains(body, "single update") != tt.full ||
 				strings.Count(body, "event: playlist_changed\ndata: true\n\n") != tt.signals {
 				t.Fatalf("unexpected queue delivery with %d reads: %s", f.queueReads, body)

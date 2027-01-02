@@ -45,6 +45,10 @@ func TestGetItemsV3RankedPages(t *testing.T) {
 			SELECT room_id, source_type, COUNT(*) AS item_count FROM playlist_items GROUP BY room_id, source_type`,
 	)
 	c := Client{DB: db, enabledProviders: []string{"youtube", "soundcloud"}}
+	err = c.prepareGetPlaylistItemsStmt()
+	if err != nil {
+		t.Fatal(err)
+	}
 	err = c.prepareGetItemsV3Stmt()
 	if err != nil {
 		t.Fatal(err)

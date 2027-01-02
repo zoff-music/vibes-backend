@@ -49,11 +49,14 @@ func (c *Client) prepareGetItemsV3Stmt() error {
 			) AS row_number
 			FROM candidates_q a
 		), totals_q AS (
-			SELECT (SELECT COUNT(*) FROM provider_items_q) - CASE WHEN $6 AND EXISTS (
-				SELECT 1 FROM playback_state a
-				JOIN provider_items_q b ON b.id = a.current_playlist_item_id
-				WHERE a.room_id = $1
+			SELECT COALESCE(SUM(a.item_count), 0)::BIGINT - CASE WHEN $6 AND EXISTS (
+				SELECT 1 FROM playback_state b
+				JOIN provider_items_q c ON c.id = b.current_playlist_item_id
+				WHERE b.room_id = $1
 			) THEN 1 ELSE 0 END AS total
+			FROM room_playlist_item_counts a
+			WHERE a.room_id = $1 AND a.source_type = ANY($2::TEXT[])
+			AND ($5 = '' OR a.source_type = $5)
 		)
 		SELECT
 			c.id,
@@ -92,6 +95,20 @@ func (c *Client) prepareGetItemsV3Stmt() error {
 func (c *Client) GetItemsV3(ctx context.Context, roomID string, search vibe.ItemSearchV3) (*vibe.ItemResultV3, error) {
 	span, ctx := tracing.StartSpanFromContext(ctx, "GetItemsV3")
 	defer span.End()
+
+	// Full room loads need exactly the same ranked queue as an SSE snapshot.
+	// Avoid numbering every row and looking each item up again by primary key.
+	if search == (vibe.ItemSearchV3{}) {
+		items, err := c.GetPlaylistItems(ctx, roomID)
+		if err != nil {
+			return nil, fmt.Errorf("error fetching full queue in GetItemsV3: %w", err)
+		}
+		result := vibe.ItemResultV3{Data: items, Count: len(items), To: len(items), Total: len(items)}
+		if len(items) > 0 {
+			result.From = 1
+		}
+		return &result, nil
+	}
 
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -196,15 +213,16 @@ func (c *Client) prepareGetRoomsV3Stmt() error {
 			JOIN room_settings b ON b.room_id = a.id
 			WHERE NOT a.flagged AND a.id = ANY($1::TEXT[])
 			UNION ALL
-			SELECT a.id, a.name, a.room_type, c.playlist_item_count
+			SELECT a.id, a.name, a.room_type, b.playlist_item_count
 			FROM rooms a
-			JOIN room_settings b ON b.room_id = a.id
-			JOIN (
-				SELECT room_id, SUM(item_count) AS playlist_item_count FROM room_playlist_item_counts
-				WHERE source_type = ANY($3::TEXT[]) GROUP BY room_id
-			) c ON c.room_id = a.id
+			CROSS JOIN LATERAL (
+				SELECT SUM(c.item_count) AS playlist_item_count FROM room_playlist_item_counts c
+				WHERE c.room_id = a.id AND c.source_type = ANY($3::TEXT[])
+				HAVING SUM(c.item_count) > 0
+			) b
 			WHERE CARDINALITY($1::TEXT[]) = 0
-			AND NOT a.flagged AND b.is_public
+			AND a.id = ANY(ARRAY(SELECT room_id FROM room_settings WHERE is_public))
+			AND NOT a.flagged
 			AND a.admin_password_hash IS NOT NULL
 			AND a.admin_password_hash != ''
 		),

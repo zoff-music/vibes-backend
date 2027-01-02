@@ -1,9 +1,11 @@
 package database
 
 import (
+	"context"
 	"database/sql"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/zoff-music/vibes-backend/vibe"
@@ -25,13 +27,10 @@ func TestMeasurements(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer db.Close()
+			closeFixtureDatabase(t, db)
 			db.SetMaxOpenConns(1)
 			ctx := t.Context()
-			_, err = db.ExecContext(ctx, "CREATE TEMP TABLE measurements (LIKE public.measurements INCLUDING ALL)")
-			if err != nil {
-				t.Fatal(err)
-			}
+			executeFixtures(t, db, "CREATE TEMP TABLE measurements (LIKE public.measurements INCLUDING ALL)")
 			c := Client{DB: db}
 			for _, prepare := range []func() error{c.prepareRecordMeasurementStmt, c.prepareListMeasurementsStmt, c.prepareDeleteExpiredMeasurementsStmt} {
 				err = prepare()
@@ -148,7 +147,7 @@ func TestMeasurements(t *testing.T) {
 			if err != nil || len(groups) != 1 || groups[0].Visits != 0 {
 				t.Fatalf("device filter: %+v, %v", groups, err)
 			}
-			_, err = db.ExecContext(ctx, `
+			executeFixtures(t, db, `
                 INSERT INTO measurements (
                     view_id, visit_id, received_at, entry, page, source, device, variant,
                     active_ms, depth, present, seen, clicked, clicks, submitted, created
@@ -157,19 +156,19 @@ func TestMeasurements(t *testing.T) {
                     'home', 'home', 'google', 'wide', '', 0, 0, 0, 0, 0, 0, false, false
                 FROM generate_series(1,5001) a
             `)
-			if err != nil {
-				t.Fatal(err)
-			}
+			counts := prepareFixture(t, db, `
+				SELECT COUNT(*) FILTER (WHERE a.received_at < NOW() - INTERVAL '60 days'), COUNT(*)
+				FROM measurements a
+			`)
+			cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
 			for _, wantExpired := range []int{1, 0, 0} {
 				err = c.DeleteExpiredMeasurements(ctx)
 				if err != nil {
 					t.Fatal(err)
 				}
 				var expired, total int
-				err = db.QueryRowContext(ctx, `
-                    SELECT count(*) FILTER (WHERE a.received_at < now() - interval '60 days'), count(*)
-                    FROM measurements a
-                `).Scan(&expired, &total)
+				err = counts.QueryRowContext(cctx).Scan(&expired, &total)
 				if err != nil || expired != wantExpired || total != wantExpired+6 {
 					t.Fatalf("retention: expired=%d total=%d err=%v", expired, total, err)
 				}

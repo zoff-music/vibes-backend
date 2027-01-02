@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"time"
 
@@ -30,38 +29,20 @@ func (c *Client) GetOrClaimProviderSearch(ctx context.Context, source string, qu
 	cctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 
-	ticker := time.NewTicker(200 * time.Millisecond)
+	cacheKey := c.providerSearchCacheKey(source, query, roomType, false)
+	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 
 	for {
-		searches, err := c.GetCachedProviderSearches(cctx, source, []string{query}, roomType)
-		if err != nil {
-			return nil, fmt.Errorf("error reading coordinated search cache: %w", err)
-		}
-		if len(searches) > 0 {
-			return &vibe.ProviderSearchResult{Searches: searches}, nil
-		}
-
-		claim, err := c.claimSearch(cctx, key, token)
+		result, err := c.claimSearch(cctx, key, cacheKey, token)
 		if err != nil {
 			return nil, fmt.Errorf("error claiming provider search: %w", err)
 		}
-		if !claim.IsEmpty() {
-			// A previous owner may have filled the cache before this claim succeeded.
-			searches, err = c.GetCachedProviderSearches(cctx, source, []string{query}, roomType)
-			if err != nil || len(searches) > 0 {
-				releaseErr := c.ReleaseSearch(ctx, *claim)
-				if releaseErr != nil {
-					return nil, fmt.Errorf("error releasing completed search claim: %w", releaseErr)
-				}
-				if err != nil {
-					return nil, fmt.Errorf("error rechecking provider search cache: %w", err)
-				}
-
-				return &vibe.ProviderSearchResult{Searches: searches}, nil
+		if !result.IsEmpty() {
+			if len(result.Searches) > 0 {
+				result.Searches[0].Query = query
 			}
-
-			return &vibe.ProviderSearchResult{Claim: *claim}, nil
+			return result, nil
 		}
 
 		select {
@@ -72,7 +53,7 @@ func (c *Client) GetOrClaimProviderSearch(ctx context.Context, source string, qu
 	}
 }
 
-func (c *Client) claimSearch(ctx context.Context, key string, token string) (*vibe.SearchClaim, error) {
+func (c *Client) claimSearch(ctx context.Context, key, cacheKey, token string) (*vibe.ProviderSearchResult, error) {
 	span, ctx := tracing.StartSpanFromContext(ctx, "ClaimSearch")
 	defer span.End()
 
@@ -85,19 +66,41 @@ func (c *Client) claimSearch(ctx context.Context, key string, token string) (*vi
 
 	connection, err := c.Redis.GetContext(cctx)
 	if err != nil {
-		return nil, fmt.Errorf("error getting redis connection in ClaimSearch: %w", err)
+		return nil, fmt.Errorf("error getting redis connection in claimSearch: %w", err)
 	}
 	defer closeConnection(connection)
 
-	_, err = redis.String(redis.DoContext(connection, cctx, "SET", c.getKeyWithPrefix("search-claim:"+key), token, "NX", "EX", 60))
-	if errors.Is(err, redis.ErrNil) {
-		return &vibe.SearchClaim{}, nil
-	}
+	values, err := redis.Values(redis.DoContext(
+		connection, cctx, "EVAL", claimCacheFillScript, 2, cacheKey, c.getKeyWithPrefix("search-claim:"+key), false, token,
+	))
 	if err != nil {
-		return nil, fmt.Errorf("error claiming provider search: %w", err)
+		return nil, fmt.Errorf("error checking provider search cache in claimSearch: %w", err)
+	}
+	var body []byte
+	var claimed string
+	_, err = redis.Scan(values, &body, &claimed)
+	if err != nil {
+		return nil, fmt.Errorf("error decoding search claim in claimSearch: %w", err)
+	}
+	if claimed != "" {
+		return &vibe.ProviderSearchResult{Claim: vibe.SearchClaim{Key: key, Token: claimed}}, nil
+	}
+	if len(body) == 0 {
+		return &vibe.ProviderSearchResult{}, nil
 	}
 
-	return &vibe.SearchClaim{Key: key, Token: token}, nil
+	var search vibe.CachedProviderSearch
+	err = json.Unmarshal(body, &search)
+	if err != nil || search.FetchedAt.IsZero() || time.Since(search.FetchedAt) > searchCacheExpiration {
+		// A replacement written since the lookup must survive this cleanup.
+		_, err = redis.DoContext(connection, cctx, "DELEX", cacheKey, "IFEQ", body)
+		if err != nil {
+			return nil, fmt.Errorf("error discarding stale provider search in claimSearch: %w", err)
+		}
+		return &vibe.ProviderSearchResult{}, nil
+	}
+
+	return &vibe.ProviderSearchResult{Searches: []vibe.CachedProviderSearch{search}}, nil
 }
 
 func (c *Client) ReleaseSearch(ctx context.Context, claim vibe.SearchClaim) error {

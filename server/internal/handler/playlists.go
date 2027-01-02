@@ -101,15 +101,16 @@ func (h *MetaRefresh) Handle(ctx context.Context, _ []byte) error {
 	if err != nil {
 		return fmt.Errorf("error applying verified source metadata: %w", err)
 	}
+	if affected.IsEmpty() {
+		return nil
+	}
+
+	// Only full-queue subscribers materialize the current PostgreSQL snapshot.
+	changed, err := json.Marshal(true)
+	if err != nil {
+		return fmt.Errorf("error marshaling playlist change in MetaRefresh.Handle: %w", err)
+	}
 	for _, roomID := range affected.RoomIDs {
-		items, err := h.DB.GetPlaylistItems(ctx, roomID)
-		if err != nil {
-			return fmt.Errorf("error fetching refreshed queue: %w", err)
-		}
-		payload, err := json.Marshal(items)
-		if err != nil {
-			return fmt.Errorf("error marshaling refreshed queue: %w", err)
-		}
 		playback, err := h.DB.GetPlaybackStateV2(ctx, roomID)
 		if err != nil {
 			return fmt.Errorf("error fetching refreshed playback: %w", err)
@@ -119,7 +120,7 @@ func (h *MetaRefresh) Handle(ctx context.Context, _ []byte) error {
 			return fmt.Errorf("error marshaling refreshed playback: %w", err)
 		}
 		err = h.Events.NotifyRoomUpdatesV3(ctx, roomID, []vibe.RoomEventV3{
-			{Type: vibe.PlaylistItemsUpdate, Payload: payload, Compact: &vibe.RoomEventV3Payload{Type: vibe.PlaylistItemsSnapshot, Payload: payload}},
+			{Type: vibe.PlaylistChanged, Payload: changed},
 			{Type: vibe.PlaybackUpdate, Payload: playbackPayload},
 		})
 		if err != nil {
@@ -140,14 +141,9 @@ func (h *ExpirePlaylistItemMetadata) Handle(ctx context.Context, _ []byte) error
 		return fmt.Errorf("error expiring metadata in ExpirePlaylistItemMetadata.Handle: %w", err)
 	}
 
-	playlistItems, err := h.DB.GetPlaylistItems(ctx, expiry.RoomID)
+	changed, err := json.Marshal(true)
 	if err != nil {
-		return fmt.Errorf("error fetching queue in ExpirePlaylistItemMetadata.Handle: %w", err)
-	}
-
-	payload, err := json.Marshal(playlistItems)
-	if err != nil {
-		return fmt.Errorf("error marshaling queue in ExpirePlaylistItemMetadata.Handle: %w", err)
+		return fmt.Errorf("error marshaling playlist change in ExpirePlaylistItemMetadata.Handle: %w", err)
 	}
 
 	playback, err := h.DB.GetPlaybackStateV2(ctx, expiry.RoomID)
@@ -162,9 +158,8 @@ func (h *ExpirePlaylistItemMetadata) Handle(ctx context.Context, _ []byte) error
 
 	err = h.Events.NotifyRoomUpdatesV3(ctx, expiry.RoomID, []vibe.RoomEventV3{
 		{
-			Type:    vibe.PlaylistItemsUpdate,
-			Payload: payload,
-			Compact: &vibe.RoomEventV3Payload{Type: vibe.PlaylistItemsSnapshot, Payload: payload},
+			Type:    vibe.PlaylistChanged,
+			Payload: changed,
 		},
 		{
 			Type:    vibe.PlaybackUpdate,
@@ -209,19 +204,13 @@ func (h *ImportPlaylistItem) Handle(ctx context.Context, _ []byte) error {
 	var events []vibe.RoomEventV3
 
 	if playlistImport.Attempts > 1 {
-		playlistItems, err := h.DB.GetPlaylistItems(ctx, playlistImport.RoomID)
+		changed, err := json.Marshal(true)
 		if err != nil {
-			return fmt.Errorf("error fetching playlist import retry queue in Handle: %w", err)
+			return fmt.Errorf("error marshaling playlist change for import retry in Handle: %w", err)
 		}
-
-		payload, err := json.Marshal(playlistItems)
-		if err != nil {
-			return fmt.Errorf("error marshaling playlist import retry queue in Handle: %w", err)
-		}
-
 		events = append(events, vibe.RoomEventV3{
-			Type:    vibe.PlaylistItemsUpdate,
-			Payload: payload,
+			Type:    vibe.PlaylistChanged,
+			Payload: changed,
 		})
 	} else if result.Outcome == vibe.AddPlaylistItemOutcomeAdded {
 		playlistItemPayload, err := json.Marshal(result.PlaylistItem)
