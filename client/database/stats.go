@@ -29,7 +29,8 @@ func (c *Client) prepareGetStatsV2Stmt() error {
 		-- Keep listener totals independent of the number of providers in a room.
 		SELECT (SELECT COALESCE(SUM(listener_count), 0) FROM listeners_q) AS total_listeners,
 			COALESCE(SUM(b.item_count), 0) AS total_playlist_items,
-			COUNT(DISTINCT a.id) FILTER (
+			-- Room IDs use exact equality. Avoid locale sorting for provider duplicates.
+			COUNT(DISTINCT a.id COLLATE "C") FILTER (
 				WHERE b.item_count > 0 OR (
 					COALESCE(a.admin_password_hash, '') != ''
 					AND a.id IN (SELECT room_id FROM room_settings WHERE remove_on_play)
