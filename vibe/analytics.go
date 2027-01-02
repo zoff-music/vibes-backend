@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/bits"
 	"net/url"
+	"slices"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
 // AnalyticsEvent follows the official Plausible browser tracker's wire format.
@@ -101,4 +105,93 @@ type AnalyticsResult struct {
 
 type AnalyticsEventCreator interface {
 	CreateAnalyticsEvent(ctx context.Context, event AnalyticsEvent, visitor AnalyticsVisitor) (*AnalyticsResult, error)
+}
+
+// Measurement is a cumulative snapshot for one view of a public page.
+// IDs are random, temporary browser identifiers, never application identities.
+type Measurement struct {
+	ViewID    uuid.UUID `json:"viewId"`
+	VisitID   uuid.UUID `json:"visitId"`
+	Entry     string    `json:"entry"`
+	Page      string    `json:"page"`
+	Source    string    `json:"source"`
+	Device    string    `json:"device"`
+	Variant   string    `json:"variant"`
+	ActiveMS  int       `json:"activeMs"`
+	Depth     int       `json:"depth"`
+	Present   int       `json:"present"`
+	Seen      int       `json:"seen"`
+	Clicked   int       `json:"clicked"`
+	Clicks    int       `json:"clicks"`
+	Submitted bool      `json:"submitted"`
+	Created   bool      `json:"created"`
+}
+
+func (m Measurement) Valid() bool {
+	if m.ViewID.Version() != 4 || m.VisitID.Version() != 4 || m.ViewID == m.VisitID ||
+		m.ViewID.Variant() != uuid.RFC4122 || m.VisitID.Variant() != uuid.RFC4122 {
+		return false
+	}
+	for _, page := range []string{m.Page, m.Entry} {
+		switch page {
+		case "home", "listening", "watching", "queue", "videos", "cinema", "apps", "rooms", "faq", "explore", "create":
+		default:
+			return false
+		}
+	}
+	if m.Page == "create" {
+		if m.Variant != "control" && m.Variant != "shortcut" && m.Variant != "" {
+			return false
+		}
+	} else if m.Variant != "" || m.Submitted || m.Created {
+		return false
+	}
+	// Each bit is a fixed placement. A click implies an impression.
+	return slices.Contains([]string{"direct", "google", "search", "referral", "internal"}, m.Source) &&
+		(m.Device == "narrow" || m.Device == "wide") &&
+		m.ActiveMS >= 0 && m.ActiveMS <= 1800000 && m.Depth >= 0 && m.Depth <= 100 &&
+		m.Present >= 0 && m.Present <= 8191 && m.Seen&m.Present == m.Seen && m.Clicked&m.Seen == m.Clicked &&
+		m.Clicks >= bits.OnesCount(uint(m.Clicked)) && m.Clicks <= 10000 &&
+		(!m.Created || m.Submitted)
+}
+
+type MeasurementSearch struct {
+	Days   int
+	Offset int
+	Source string
+	Device string
+	Entry  string
+}
+
+// MeasurementGroup holds aggregates only. Placement rows count distinct
+// views with an impression or a click, even if a control was clicked twice.
+type MeasurementGroup struct {
+	Kind          string `json:"kind"`
+	Label         string `json:"label"`
+	Slot          int    `json:"slot"`
+	Visits        int    `json:"visits"`
+	Setup         int    `json:"setup"`
+	Submitted     int    `json:"submitted"`
+	Created       int    `json:"created"`
+	Views         int    `json:"views"`
+	ActiveMS      int64  `json:"activeMs"`
+	Clicks        int    `json:"clicks"`
+	Quarter       int    `json:"quarter"`
+	Half          int    `json:"half"`
+	ThreeQuarters int    `json:"threeQuarters"`
+	End           int    `json:"end"`
+	Impressions   int    `json:"impressions"`
+	Clicked       int    `json:"clicked"`
+}
+
+type MeasurementRecorder interface {
+	RecordMeasurement(ctx context.Context, measurement Measurement) error
+}
+
+type MeasurementFetcher interface {
+	ListMeasurements(ctx context.Context, search MeasurementSearch) ([]MeasurementGroup, error)
+}
+
+type MeasurementCleaner interface {
+	DeleteExpiredMeasurements(ctx context.Context) error
 }

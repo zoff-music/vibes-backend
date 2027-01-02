@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/zoff-music/vibes-backend/vibe"
 )
 
@@ -126,6 +127,62 @@ func TestCreateActivities(t *testing.T) {
 			}
 			if !maps.Equal(got, want) || recorder.event.HasSurface() != (tt.wantSurface != "") {
 				t.Errorf("properties %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+type measurementRecorder struct{ count int }
+
+func (f *measurementRecorder) RecordMeasurement(_ context.Context, _ vibe.Measurement) error {
+	f.count++
+	return nil
+}
+
+func TestCreateMeasurements(t *testing.T) {
+	valid := vibe.Measurement{
+		VisitID: uuid.New(), ViewID: uuid.New(), Page: "listening", Entry: "listening", Source: "google", Device: "narrow",
+	}
+	private := valid
+	private.Page = "private-room-name"
+	impossible := valid
+	impossible.Created = true
+	unseen := valid
+	unseen.Clicked = 1
+	duplicate := valid
+	duplicate.VisitID = valid.ViewID
+	type testCase struct {
+		name   string
+		value  vibe.Measurement
+		optOut string
+		status int
+		writes int
+	}
+	tests := []testCase{
+		{"valid", valid, "", 204, 1},
+		{"do not track", valid, "DNT", 204, 0},
+		{"global privacy control", valid, "Sec-GPC", 204, 0},
+		{"unlisted page", private, "", 400, 0},
+		{"invalid funnel", impossible, "", 400, 0},
+		{"click without impression", unseen, "", 400, 0},
+		{"reused identifier", duplicate, "", 400, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body, err := json.Marshal(tt.value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/measurements", bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			if tt.optOut != "" {
+				req.Header.Set(tt.optOut, "1")
+			}
+			w := httptest.NewRecorder()
+			db := &measurementRecorder{}
+			CreateMeasurements(db).ServeHTTP(w, req)
+			if w.Code != tt.status || db.count != tt.writes {
+				t.Fatalf("status %d writes %d", w.Code, db.count)
 			}
 		})
 	}

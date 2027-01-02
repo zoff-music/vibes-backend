@@ -20,6 +20,8 @@ func TestAdminReadProtection(t *testing.T) {
 		status int
 	}
 	tests := []protectionTest{
+		{"/api/v1/admin/measurements", "measurements disabled", "", http.StatusNotFound},
+		{"/api/v1/admin/measurements", "measurements unauthorized", "test", http.StatusUnauthorized},
 		{"/api/v1/admin/changelogs/reactions?platform=unknown", "reactions disabled", "", http.StatusNotFound},
 		{"/api/v1/admin/changelogs/reactions?platform=unknown", "reactions unauthorized", "test", http.StatusUnauthorized},
 		{"/api/v1/admin/listeners?from=-1", "listeners disabled", "", http.StatusNotFound},
@@ -65,6 +67,7 @@ func TestProviderAndActivityRoutes(t *testing.T) {
 		{"YouTube callback", http.MethodGet, "/api/v1/callbacks/youtube", "OAuthCallback", "YouTubeCallback", 30, 10 * time.Minute},
 		{"SoundCloud authorization", http.MethodGet, "/api/v1/authorizations/soundcloud", "Authorize", "Authorize", 20, 10 * time.Minute},
 		{"YouTube authorization", http.MethodGet, "/api/v1/authorizations/youtube", "Authorize", "Authorize", 20, 10 * time.Minute},
+		{"measurements", http.MethodPost, "/api/v1/measurements", "CreateMeasurements", "CreateMeasurements", 60, time.Minute},
 		{"current activity", http.MethodPost, "/api/v1/activities", "CreateActivities", "CreateAnalyticsEvent", 120, time.Minute},
 		{"legacy activity", http.MethodPost, "/api/v1/usage-events", "CreateActivities", "CreateAnalyticsEvent", 120, time.Minute},
 		{name: "unsupported provider", method: http.MethodGet, path: "/api/v1/tokens/unknown"},
@@ -97,7 +100,7 @@ func TestProviderAndActivityRoutes(t *testing.T) {
 				w.WriteHeader(http.StatusNoContent)
 			}).Methods(tt.method).Name(tt.route)
 			checker := &routeLimitRecorder{}
-			s.Config.RateLimitEnabled = tt.route != "CreateActivities"
+			s.Config.RateLimitEnabled = tt.route != "CreateActivities" && tt.route != "CreateMeasurements"
 			s.addRateLimitMiddleware(checker, router)
 			response := httptest.NewRecorder()
 			router.ServeHTTP(response, req)

@@ -22,6 +22,7 @@ func (s *Server) setupRoutes() {
 		s.Plausible,
 		s.Config.PlausibleDomain,
 	)).Methods(http.MethodPost, http.MethodOptions).Name("CreateActivities")
+	analytics.HandleFunc(v1API+"/measurements", handler.CreateMeasurements(s.DB)).Methods(http.MethodPost, http.MethodOptions).Name("CreateMeasurements")
 	s.addTracingAndMetrics(analytics)
 	s.addRateLimitMiddleware(s.Redis, analytics)
 
@@ -148,6 +149,7 @@ func (s *Server) setupRoutes() {
 		apiV1.HandleFunc("/admin/users/{id}", handler.AdminUpdateUser(s.DB, s.Config.AdminPasswordPepper)).Methods(http.MethodPatch, http.MethodOptions).Name("AdminUpdateUser")
 		apiV1.HandleFunc("/admin/users/{id}", handler.AdminDeleteUser(s.DB)).Methods(http.MethodDelete, http.MethodOptions).Name("AdminDeleteUser")
 		apiV2.HandleFunc("/admin/rooms", handler.AdminRoomsV2(s.DB)).Methods(http.MethodGet, http.MethodOptions).Name("AdminRoomsV2")
+		apiV1.HandleFunc("/admin/measurements", handler.AdminMeasurements(s.DB)).Methods(http.MethodGet, http.MethodOptions).Name("AdminMeasurements")
 		apiV1.HandleFunc("/admin/changelogs/reactions", handler.AdminChangelogReactions(s.DB)).Methods(http.MethodGet, http.MethodOptions).Name("AdminChangelogReactions")
 		apiV1.HandleFunc("/admin/restrictions", handler.AdminModeration(s.DB)).Methods(http.MethodGet, http.MethodOptions).Name("AdminModeration")
 		apiV1.HandleFunc("/admin/messages/usage", handler.AdminMessageUsage(s.DB)).Methods(http.MethodGet, http.MethodOptions).Name("AdminMessageUsage")
@@ -174,13 +176,14 @@ func (s *Server) addRateLimitMiddleware(checker vibe.RateLimitChecker, routers .
 	rm := middleware.RateLimitMiddleware{
 		Enabled: s.Config.RateLimitEnabled,
 		RequiredRoutes: map[string]bool{
-			"MCP":              true,
-			"CreateMCPKey":     true,
-			"GetMCPKey":        true,
-			"DeleteMCPKey":     true,
-			"CreateActivities": true,
-			"AdminLogin":       true,
-			"CreateMessages":   true,
+			"MCP":                true,
+			"CreateMCPKey":       true,
+			"GetMCPKey":          true,
+			"DeleteMCPKey":       true,
+			"CreateActivities":   true,
+			"CreateMeasurements": true,
+			"AdminLogin":         true,
+			"CreateMessages":     true,
 		},
 		Checker: checker,
 		// Keep verification within an agent-specific budget, even on servers
@@ -193,12 +196,13 @@ func (s *Server) addRateLimitMiddleware(checker vibe.RateLimitChecker, routers .
 			"CreateRoomV2":         {Bucket: "MCPCreateRoom", Rate: time.Hour, Limit: 10, IPLimit: 30},
 		},
 		Policies: map[string]vibe.RateLimitPolicy{
-			"CreateMCPKey":     {Rate: time.Hour, Limit: 6, IPLimit: 30},
-			"GetMCPKey":        {Rate: time.Minute, Limit: 30},
-			"DeleteMCPKey":     {Rate: time.Minute, Limit: 10},
-			"MCP":              {Rate: time.Minute, Limit: 120},
-			"CreateActivities": {Bucket: "CreateAnalyticsEvent", Rate: time.Minute, Limit: 120, IPLimit: 1200},
-			"CreateRoomV2":     {Bucket: "CreateRoom", Rate: time.Minute, Limit: 10},
+			"CreateMCPKey":       {Rate: time.Hour, Limit: 6, IPLimit: 30},
+			"GetMCPKey":          {Rate: time.Minute, Limit: 30},
+			"DeleteMCPKey":       {Rate: time.Minute, Limit: 10},
+			"MCP":                {Rate: time.Minute, Limit: 120},
+			"CreateMeasurements": {Rate: time.Minute, Limit: 60, IPLimit: 600},
+			"CreateActivities":   {Bucket: "CreateAnalyticsEvent", Rate: time.Minute, Limit: 120, IPLimit: 1200},
+			"CreateRoomV2":       {Bucket: "CreateRoom", Rate: time.Minute, Limit: 10},
 			"ReserveRoomName": {
 				Bucket:  "RoomNameReservations",
 				Rate:    time.Minute,
@@ -321,6 +325,7 @@ func (s *Server) addRateLimitMiddleware(checker vibe.RateLimitChecker, routers .
 			"AdminDeleteUser":         {Rate: 10 * time.Minute, Limit: 10},
 			"AdminRoomsV2":            {Bucket: "AdminRooms", Rate: time.Minute, Limit: 120},
 			"ModerateRoom":            {Rate: time.Minute, Limit: 60},
+			"AdminMeasurements":       {Rate: time.Minute, Limit: 30},
 			"AdminChangelogReactions": {Rate: time.Minute, Limit: 120},
 			"AdminModeration":         {Rate: time.Minute, Limit: 120},
 			"AdminMessageUsage":       {Rate: time.Minute, Limit: 120},
@@ -481,6 +486,7 @@ func (s *Server) addAdminMiddleware(routers ...*mux.Router) {
 			"AdminUpdateUser":         true,
 			"AdminDeleteUser":         true,
 			"AdminRoomsV2":            true,
+			"AdminMeasurements":       true,
 			"AdminChangelogReactions": true,
 			"AdminModeration":         true,
 			"AdminMessageUsage":       true,
