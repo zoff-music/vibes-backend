@@ -1129,11 +1129,15 @@ func RoomEventsV3(
 		if replay.RequiresSnapshot {
 			room, err := state.GetRoomV2(ctx, roomID, userID)
 			if err != nil {
+				var expected internalerror.ErrExpected
+				if errors.As(err, &expected) || (ctx.Err() == context.Canceled && errors.Is(err, context.Canceled)) {
+					return
+				}
 				log.Printf("error fetching room snapshot in RoomEventsV3: %v", err)
 				return
 			}
+			// A reconnect can outlive the room. The stream is already open.
 			if room == nil || room.IsEmpty() {
-				log.Printf("error fetching room snapshot in RoomEventsV3: room is empty")
 				return
 			}
 			roomData, err := json.Marshal(room)
