@@ -1187,13 +1187,13 @@ func (c *Client) prepareSearchPublicRoomsV3Stmt() error {
 				c.playlist_item_count
 			FROM rooms a
 			LEFT JOIN participants_q b ON b.room_id = a.id
-			-- Count only the small set of rooms eligible for discovery.
-			CROSS JOIN LATERAL (
-				SELECT SUM(d.item_count) AS playlist_item_count
+			-- Read each room's counters together. Filter providers in the sum
+			-- so the index lookup only needs the room ID.
+			JOIN LATERAL (
+				SELECT SUM(d.item_count) FILTER (WHERE d.source_type = ANY($4::TEXT[])) AS playlist_item_count
 				FROM room_playlist_item_counts d
-				WHERE d.room_id = a.id AND d.source_type = ANY($4::TEXT[])
-				HAVING SUM(d.item_count) > 0
-			) c
+				WHERE d.room_id = a.id
+			) c ON c.playlist_item_count > 0
 			WHERE a.id = ANY(ARRAY(SELECT room_id FROM room_settings WHERE is_public))
 			AND NOT a.flagged
 			AND ($7::TEXT = '' OR a.room_type = NULLIF($7::TEXT, '')::room_type)
