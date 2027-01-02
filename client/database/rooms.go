@@ -1172,7 +1172,8 @@ func (c *Client) DeleteExpiredRoomNameReservations(
 
 func (c *Client) prepareSearchPublicRoomsV3Stmt() error {
 	stmt, err := c.DB.Prepare(`
-		WITH participants_q AS (
+		-- Aggregate presence once, even when the planner loops over public rooms.
+		WITH participants_q AS MATERIALIZED (
 			SELECT a.room_id, GREATEST(
 				COUNT(*) FILTER (WHERE a.is_active_listener AND NOT a.is_cast_receiver),
 				LEAST(COUNT(*) FILTER (WHERE a.is_cast_receiver), 1)
@@ -1195,7 +1196,7 @@ func (c *Client) prepareSearchPublicRoomsV3Stmt() error {
 			) c
 			WHERE a.id = ANY(ARRAY(SELECT room_id FROM room_settings WHERE is_public))
 			AND NOT a.flagged
-			AND ($7::TEXT = '' OR a.room_type::TEXT = $7::TEXT)
+			AND ($7::TEXT = '' OR a.room_type = NULLIF($7::TEXT, '')::room_type)
 			AND a.admin_password_hash IS NOT NULL
 			AND a.admin_password_hash != ''
 			AND ($1 = '' OR a.name ILIKE '%' || $1 || '%')
