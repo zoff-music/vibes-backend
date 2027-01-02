@@ -17,16 +17,22 @@ sequenceDiagram
     App->>API: GET /api/v1/rooms/{id}/messages with optional cursor
     API->>DB: Check room exists
     API->>Events: Subscribe with bounded replay
-    Events-->>App: Retained messages through SSE
+    Events-->>API: Retained messages
+    API-->>App: Replay over SSE
 
     Listener->>App: Send a message
     App->>API: POST /api/v1/rooms/{id}/messages
     API->>API: Validate session, body and message length
     API->>DB: Read room and author profile
-    API->>Events: Retain and publish message with author identity
-    API->>DB: Record message usage
-    API-->>App: Created message
-    Events-->>App: Message event and cursor
+    API->>DB: Check restrictions and record accepted usage
+    alt Message accepted
+        API->>Events: Retain and publish message with author identity
+        API-->>App: 201 Created
+        Events-->>API: Message and stream ID
+        API-->>App: Message event and cursor over SSE
+    else Sender restricted
+        API-->>App: 403 Forbidden
+    end
 ```
 
 The stream is a bounded Redis replay window, not a permanent PostgreSQL chat

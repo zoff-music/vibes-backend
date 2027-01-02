@@ -2,8 +2,10 @@
 
 ## Join a room
 
-Opening the room event stream registers and maintains an active listener. The
-signed session cookie identifies a browser without requiring account creation.
+Reading a room or its summary does not join it. The v3 event stream maintains
+presence. Existing signed listeners register on connection. A new cookie-less
+session must last until its first heartbeat. Remote controllers do not register
+as listeners.
 
 ```mermaid
 sequenceDiagram
@@ -23,40 +25,40 @@ sequenceDiagram
     API->>Events: Prepare replay and subscribe after cursor
     API-->>Platform: Connected event
 
+    opt Existing listener or Cast session
+        API->>DB: Register presence and client and device categories
+    end
     alt New connection or cursor outside retention
-        API->>DB: Load queue, playback and listener state
-        API-->>Platform: Initial snapshot and event cursor
+        API->>DB: Load room, playback and requested queue data
+        API-->>Platform: Initial state and event cursor
     else Retained cursor
         Events-->>API: Events after last received ID
-        API-->>Platform: Replay incremental updates
+        API-->>Platform: Replay selected updates
     end
-
-    loop Every five seconds while connected
-        API->>DB: Update participant heartbeat
+    API->>DB: Read room presence
+    API->>Events: Publish user count and members
+    loop Every five seconds for a listening session
+        API->>DB: Refresh participant heartbeat and read presence
+        opt Presence changed
+            API->>Events: Publish changed count or members
+        end
     end
-
-    API->>Events: Publish listener count
-    Events-->>API: users_update and subsequent room mutations
+    Events-->>API: Presence and subsequent room mutations
     API-->>Platform: Incremental events with IDs
 ```
 
-The v3 stream starts with `playlist_items_snapshot` when necessary, then delivers
-individual item changes and typed MUSIC/WATCH room state. Clients persist the
-delivered cursor and reconnect using `Last-Event-ID` or `lastEventId`.
+Reconnect with the last delivered cursor in `Last-Event-ID` or `lastEventId`.
+Choose the queue payload on `GET /api/v3/rooms/{id}/events`.
 
-Queue delivery on `GET /api/v3/rooms/{id}/events` is optional.
+| Selection | Initial state and subsequent updates |
+| --- | --- |
+| `playlist=full` (default) | `playlist_items_snapshot` followed by individual item changes and occasional replacement snapshots |
+| `playlist=changes` | `playlist_changed` with JSON `true`. Fetch the visible range from `GET /api/v3/rooms/{id}/items` on the first signal and after changes |
+| `playlist=none` | No queue reads or events. Playback still carries the current item |
 
-- The default `playlist=full` keeps snapshots and individual item changes.
-- With `playlist=changes`, a snapshot or queue change sends `playlist_changed`
-  with JSON `true`. Paged clients can coalesce notifications and request just
-  their visible range from the items endpoint. Refresh on the first signal too,
-  so changes between rendering a page and opening the stream are reflected.
-- With `playlist=none`, the server skips queue reads and queue events. The
-  current item remains part of the playback event.
-
-Set `members=false` to omit member profiles and keep the listener count.
-Filtered events still advance the cursor. Start without a cursor when changing
-the selection so the newly requested data gets a fresh snapshot.
+`members=false` omits member profiles and keeps the listener count. Filtered
+events still advance the cursor. Start without a cursor when changing filters
+to request a fresh snapshot. The server sends keepalive comments every 15 seconds.
 
 Chat uses a separate messages stream, so clients can opt out of that UI without
 dropping room playback updates. See [chat and room activity](messages.md).
@@ -76,22 +78,23 @@ sequenceDiagram
 
     User->>Platform: Submit room password
     Platform->>API: POST /api/v2/rooms/{id}/sessions
-    API->>DB: Load room and password state
+    API->>DB: Read the room password hash
+    DB-->>API: Current hash or empty value
 
     alt Room does not have a password yet
-        DB->>DB: Hash and store submitted password
-        DB->>DB: Elevate session as room administrator
+        API->>API: Hash the submitted password
+        API->>DB: Set the first password hash
+        API->>DB: Grant admin access if the hash still matches
         DB-->>API: Admin authenticated, first-time setup
         API->>Events: Publish settings_update
         API-->>Platform: Admin session and updated room
     else Room already has a password
-        DB->>DB: Compare submitted password with stored hash
+        API->>API: Compare submitted password with stored hash
         alt Password matches
-            DB->>DB: Elevate session as room administrator
+            API->>DB: Grant admin access if the hash still matches
             DB-->>API: Admin authenticated
             API-->>Platform: Admin session and room
         else Password does not match
-            DB-->>API: Authentication rejected
             API-->>Platform: 403 Forbidden
         end
     end

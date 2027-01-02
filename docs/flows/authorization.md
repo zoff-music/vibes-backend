@@ -15,17 +15,22 @@ sequenceDiagram
     participant Provider as SoundCloud or YouTube
 
     Listener->>Platform: Connect provider
-    Platform->>API: GET /authorizations/{provider}
+    Platform->>API: GET /api/v1/authorizations/{provider}
     API->>API: Generate state and PKCE verifier
     API->>DB: Save pending OAuth state
     API-->>Platform: Redirect to provider
     Platform->>Provider: Authorization request
-    Provider-->>API: GET /callbacks/{provider}?code and state
+    Provider-->>API: GET /api/v1/callbacks/{provider}?code and state
     API->>DB: Validate and delete pending state
     API->>Provider: Exchange code and PKCE verifier
     Provider-->>API: Access and refresh tokens
-    API->>DB: Upsert authorization and access tokens
-    API-->>Platform: Redirect to successful callback page
+    alt Private playlist import
+        API->>DB: Save a short-lived grant scoped to the playlist
+        API-->>Platform: Return the import receipt to the requesting client
+    else Provider connection
+        API->>DB: Upsert authorization and access tokens
+        API-->>Platform: Redirect to successful callback page
+    end
 ```
 
 ## Retrieve or refresh a provider token
@@ -37,7 +42,7 @@ sequenceDiagram
     participant DB as PostgreSQL
     participant Provider as SoundCloud or YouTube
 
-    Platform->>API: GET /tokens/{provider}
+    Platform->>API: GET /api/v1/tokens/{provider}
     API->>DB: Load the session's provider token
 
     alt Access token is still valid

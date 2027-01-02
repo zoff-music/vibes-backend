@@ -12,52 +12,50 @@ sections explain how those boundaries support live rooms and background work.
 
 | Component | Responsibility |
 | --- | --- |
-| Platform web app | MUSIC and WATCH discovery, search, queues, chat, casting, and synchronized playback |
-| Admin web app | Protected room, user, and operational administration |
-| Embed web app | Standalone embeddable room player |
-| Remote web app | Lightweight controller that pairs with another Zoff screen |
-| Cast receiver | Chromecast receiver for synchronized provider playback |
-| Desktop app | Tauri application for macOS, Windows, and Linux that runs the Platform UI with native menus, media keys, and a floating player window |
-| Mobile app | Native Expo application for iOS and Android phones and tablets |
-| TV app | One television product delivered through native Expo Android TV and DOM-based Samsung Tizen renderers |
-| Shared frontend packages | Typed API and SSE access, schemas, domain models, state, utilities, renderer-specific UI, SSR serving, styling, and icon exports |
-| Vibes backend | Go HTTP API, SSE delivery, remote pairing, playback coordination, and scheduled application-event processing |
-| PostgreSQL | Persistent typed rooms, playlist items, playback, participants, generations, staged imports, authorization, and usage counters |
-| Redis | Retained event streams for replay, rate limiting, provider-search caching, and short-lived statistics |
-| Vibes migrator | Applies PostgreSQL schema changes |
-| Media providers | YouTube for MUSIC and WATCH; SoundCloud for MUSIC only |
-| Generation and moderation providers | Google Gemini produces candidate playlists; JEV reviews room names using probability-based decisions |
-| Google Cast | Sender SDK, receiver runtime, and media-message transport between Cast-capable clients and the receiver |
+| Platform | Server-rendered room pages, discovery, setup, search, chat, queue and playback. Also serves the Embed and Remote documents |
+| Admin | Separate web app for room and user administration, live listeners, usage and conversion reports |
+| Cast | Client-rendered Chromecast receiver with a room-scoped token |
+| Desktop | Tauri 2 app for macOS, Windows and Linux with a Rust loopback server, native menus, media keys and a floating player |
+| Raycast | macOS extension that sends search, add and skip commands to the active Desktop player over a local socket |
+| Mobile | Expo Router app for iOS and Android phones and tablets |
+| TV | One session layer with native Android TV and packaged Samsung Tizen renderers |
+| Vibes backend | Go HTTP server for versioned REST, server-sent events (SSE), agent tools and scheduled work |
+| PostgreSQL | Rooms, queues, playback, votes, sessions, presence, remote pairing, authorizations, jobs and usage data |
+| Redis | Bounded event replay and delivery across instances, rate limits, expiring caches and short-lived claims |
+| Vibes migrator | Separate job that applies PostgreSQL schema changes |
+| Media providers | YouTube for MUSIC and WATCH, SoundCloud for MUSIC only |
+| Gemini and JEV | Gemini suggests playlist candidates and room names. JEV reviews room names for moderation |
+| Google Cast | Sender SDK, receiver runtime and messages between Cast-capable clients and the receiver |
+| Plausible | Receives validated activity events through the backend proxy |
 
 ## Frontend architecture
 
-All eight applications live in the `zoff-music/vibes-frontend` pnpm workspace.
-The web applications use DOM rendering; Platform, Admin, Embed, and Remote use
-Smolter (Preact) SSR, while Cast uses a standalone Vite receiver runtime with
-Smolter data routes. Desktop is a Tauri shell that embeds the Platform client
-build and adds native operations through a typed bridge. Mobile is
-native-only Expo for iOS and Android. TV shares one room/session layer across two
-delivery targets: an Expo/React Native renderer for Android TV and a DOM renderer
-packaged for Samsung Tizen.
+The [frontend workspace](https://github.com/zoff-music/vibes-frontend#applications)
+has seven directories under `apps/`. Platform and Admin render Preact on the
+server with Smolter. Platform selects a separate document root for the iframe
+player at `/embed/{id}` and the controller at `/remotes`. Both share Platform's
+server, route tree and assets. Cast uses Smolter client loaders and actions
+inside the receiver. The web server supplies its assets and runtime configuration.
 
-Applications do not import UI or workflows from one another. They compose the
-same workspace packages through explicit platform boundaries:
+Mobile uses Expo Router. TV shares a room session between React Native on
+Android TV and a DOM renderer on Tizen. Desktop serves its client through
+Rust on loopback and exposes native commands through a typed bridge.
+[Raycast](https://github.com/zoff-music/vibes-frontend/tree/main/apps/raycast)
+talks to Desktop over a Unix socket. Desktop runs each command with the
+current room's permissions, so the extension needs no separate Zoff session.
 
-- `@vibes/api` is the only owner of backend REST calls, SSE subscriptions, and
-  the generated wire contract.
-- `@vibes/models` owns Valibot validation schemas and derived domain types.
-- `@vibes/shared` owns renderer-neutral hooks, stores, constants, and utilities.
-- `@vibes/ui/web`, `@vibes/ui/native`, and `@vibes/ui/shared` keep DOM, React
-  Native, and renderer-neutral presentation separate.
-- `@vibes/serve` provides the shared SSR server, metrics, and tracing support.
-- The Tailwind and iconography packages provide shared styling configuration
-  and generated icon exports.
+The applications share seven packages through their declared exports.
 
-REST capabilities in `@vibes/api` are React-free. Reusable SSE hooks manage
-subscription lifecycles, while application state remains app-owned. DOM apps,
-including Cast and Tizen, perform REST work in Smolter loaders/client
-loaders and actions/client actions. Native app hooks compose the same typed
-capabilities without importing DOM workflows.
+- `@vibes/api` owns the typed HTTP transport, React-free REST requests and SSE
+  subscriptions. Reusable SSE hooks manage connections. Apps own state updates.
+- `@vibes/models` owns Valibot schemas and derived domain types.
+- `@vibes/shared` supplies renderer-neutral hooks, stores, constants and utilities.
+- `@vibes/ui` separates DOM controls and players (`/web`), React Native controls
+  and players (`/native`), and common presentation logic and icons (`/shared`).
+- `@vibes/serve` provides web serving, compression, metrics and tracing.
+- `@vibes/tailwind` supplies themes, fonts and styling configuration.
+- `@vibes/tracker` measures visits, interactions and room creation on eligible
+  public pages.
 
 ## Backend architecture
 
@@ -70,24 +68,18 @@ capabilities without importing DOM workflows.
 | `server/internal/event` | Scheduled-event registration, timers, dispatch, and invocation tracing |
 | `vibe` | Domain types, validation, event contracts, and narrow capability interfaces |
 | `client/database` | Prepared atomic SQL, row scanning, and mapping to domain data |
-| `client/redis` | Event retention/replay, caching, rate-limit state, and statistics |
-| Provider clients | External HTTP calls for media metadata, OAuth, and generation |
-| `monitoring` | Shared request instrumentation, tracing, and metrics |
+| `client/redis` | Event retention and replay, caching, short-lived claims, rate limits and statistics |
+| `client/youtube`, `client/soundcloud` | Search, metadata, playlist lookup and OAuth |
+| `client/gemini`, `client/jev` | Playlist generation and room-name review |
+| `client/zoff` | Loopback HTTP client for MCP tools calling the room API |
+| `client/plausible` | Forwards validated activity events to the configured collector |
+| `monitoring` | Shared request instrumentation, tracing and metrics |
 
-There is no service/repository layer. Each handler receives a concrete client
-only once through a domain interface containing the capabilities it uses.
-Handlers keep their business flow visible; clients implement storage or
-provider-specific operations and do not call other clients. The v1 and v2 room
-event handlers have separate implementations in `events.go` and `eventsv2.go`;
-the playlist-item v3 stream lives in `roomv3.go`.
-
-Feature files group their HTTP flows and scheduled work together: `admin.go`,
-`listener.go`, `playback.go`, `playlist.go`, and `generate.go`. Client feature
-files keep the matching prepared statements, operations, scans, and mappings
-together. Admin search-usage reads belong in `client/database/admin.go`;
-listener-usage reads belong in `client/database/listener.go`. API versions retain
-their explicit files and wire contracts, rather than sharing a version-switching
-handler.
+Handlers receive narrow interfaces from `vibe`. They orchestrate the request
+or scheduled task directly. Clients implement storage or provider operations
+and do not call each other. `server/router.go` selects the version for each
+operation. For example, `roomv2.go` handles settings and imports, while
+`roomv3.go` handles queue edits, room summaries and the live room stream.
 
 Database methods use context-aware prepared statements and bounded timeouts.
 Row scanning is separate from `toXxx` domain mapping. Atomic statements and
@@ -100,16 +92,32 @@ Frontend clients issue typed HTTPS requests through `@vibes/api` and subscribe
 to room or remote SSE streams for live updates. The backend coordinates room and
 playback state, persists durable state in PostgreSQL, and uses Redis for retained
 delivery events and short-lived operational data. Scheduled app events run
-inside the Go process; Redis is not a separate worker/job runner. Their handlers
+inside the Go process. Their handlers
 claim persistent work, advance playback, import or generate playlists, refresh
 provider state, and perform maintenance.
 
-Media-provider integration crosses two boundaries: the backend calls provider
-APIs for search, metadata, playlists, and authorization where supported, while
-playback applications use the providers' official players or SDKs. Cast-capable
-clients communicate with the Cast receiver through Google Cast media messages;
-the receiver also uses the same backend API and SSE contracts as the other
-applications.
+The backend calls provider APIs for search, metadata, playlists and
+authorization. Playback applications use the providers’ official players or
+SDKs. Cast senders communicate with the receiver through Google Cast media
+messages. The receiver also uses the same API and SSE contracts as other players.
+
+### Agent access
+
+The [MCP endpoint](MCP.md)
+runs in the same Go process. Public reads need no key. A write uses a key
+issued by Platform to act with that browser session's room permissions and
+votes. The MCP handler calls the local HTTP API through `client/zoff`, so
+normal validation, rate limits, notifications and import workers still apply.
+An agent request does not register a listener. See the [agent flow](flows/agents.md).
+
+### Activity and page measurements
+
+`POST /api/v1/activities` forwards validated events to Plausible. Separately,
+Platform submits cumulative snapshots for eligible pages to
+`POST /api/v1/measurements` without cookies. PostgreSQL keeps one observation
+per view and merges later updates. Admin reads aggregate results through
+`GET /api/v1/admin/measurements`. The [measurement flow](flows/measurements.md)
+shows the two paths and their retention boundaries.
 
 ## MUSIC and WATCH rooms
 
@@ -138,20 +146,25 @@ room events and system activity, independently of room-administrator status.
 
 | Channel | Responsibility |
 | --- | --- |
-| `/api/v1` REST | Shared sessions, chat, generation requests, OAuth, provider configuration, and supported administration operations |
-| `/api/v2/rooms` REST | Typed rooms, playlist items, settings, playback, failures, and imports |
+| `/api/v1` | Session profiles, OAuth, provider configuration, reservations, generation jobs, MCP, analytics and administration |
+| `/api/v2/room-resolutions` | Resolve a name or stored ID before entering a room |
+| `/api/v2/rooms` | Creation, room details, settings, room admin sessions, playback, skips, failures and playlist imports |
 | `/api/v2/rooms/{id}/search/{provider}` | Search using the stored room type and enabled providers |
-| `/api/v3/rooms/{id}/events` | Playlist-item snapshots and incremental room, queue, host, and playback events |
-| `/api/v3/rooms/public` | Paginated public-room browsing filtered by MUSIC or WATCH |
+| `/api/v3/rooms` and `/api/v3/rooms/public` | Room summaries by ID or public directory, including playback without joining a room |
+| `/api/v3/rooms/{id}/items` | Paged queue reads and additions. The item ID subroute handles votes and removals |
+| `/api/v3/rooms/{id}/events` | Room, queue, presence, host and playback updates over SSE |
 | `/api/v2/stats` | Community counts filtered by room type |
 | `/api/v1/rooms/{id}/messages` | POST chat messages and GET the chat/activity SSE stream |
-| `/api/v2/remotes/{id}/events` | Paired-player state and targeted remote commands using playlist-item contracts |
+| `/api/v2/remotes/{id}/events` | Paired-player state and targeted remote commands |
+| `/api/v3/admin/events` | Protected stream of room changes for Admin |
 
 Room event IDs support reconnect replay. A valid retained cursor resumes after
 the last event; a new connection or expired cursor requires a fresh snapshot.
-The v3 queue sends additions, updates, removals, and position changes rather
-than a full playlist for each mutation. Heartbeats keep streams and presence
-alive without repeatedly transmitting the queue.
+By default the v3 stream sends a queue snapshot followed by item deltas.
+Paged clients can request `playlist=changes` and reload the visible range on
+`playlist_changed`. With `playlist=none`, playback still includes the current
+item. `members=false` retains counts while omitting member profiles. Start
+without a cursor after changing filters. See [sessions and replay](flows/sessions.md).
 
 Redis replay is bounded by `ROOM_EVENT_REPLAY_MAX_EVENTS` and
 `ROOM_EVENT_REPLAY_MAX_AGE` (defaults: 100 events and 15 minutes). It is a recovery
@@ -162,11 +175,12 @@ per-device chat preference hides chat locally without changing the room.
 
 ## Playlist imports and background work
 
-Playlist imports validate room permissions and provider tracks before staging
-items. Each staged item is inserted separately with its complete track data and
-position, rather than relying on parallel arrays. Only a complete, validated
-import is published for workers to claim. Staging has an overall two-minute
-request budget; each database operation retains its own bounded timeout.
+The [import handler](flows/playlists.md) checks permissions, deduplicates
+provider IDs and verifies the selection against cached metadata. It skips
+known unavailable or ineligible items. Missing verification requires a fresh
+lookup. One SQL statement stages the eligible items in order. A second
+statement publishes the import only if the staged count matches. The response
+returns an import ID and queued count without waiting for the worker to finish.
 
 The scheduled import handler processes one item per invocation at a 100 ms
 interval. Queue changes are broadcast as normal room events, and importing into
@@ -186,9 +200,7 @@ paused, and broadcasts updated queue and playback metadata. A separate expiry
 worker removes unrefreshed YouTube metadata after 25 days, independently of
 provider availability or quota. It claims one room at a time and atomically
 removes stale items and votes, clearing playback if its selected item expires.
-The cutoff leaves headroom for three-day caches, one-day import staging, and
-short-lived event replay before the 30-day metadata limit. Import cleanup also
-expires unfinished imports after one day rather than retaining their items.
+Import cleanup also expires unfinished imports after one day.
 
 ## Sessions and permissions
 
@@ -198,9 +210,10 @@ administrator password also authenticates its creator. Global administration
 has a separate protected session and permission boundary.
 
 Room settings govern adding, skipping, duplicate tracks, queue behavior, and
-public discovery. Server mode advances playback automatically. Host mode gives
-the host control, with administrator permissions handled explicitly. The
-backend validates every mutation independently of which controls a client
+public discovery. A worker advances playing items in either mode. Only the host
+in host mode can play, pause or seek for everyone. Server-mode controls target
+a single player. See [playback modes](flows/playback.md) and [skip rules](flows/skip.md).
+The backend validates every mutation independently of which controls a client
 shows. Chat text, display names, and newly created room names have server-side
 length limits as well as frontend validation.
 
@@ -211,19 +224,17 @@ instead of copying browser cookies to the receiver.
 
 ## Schema and release boundaries
 
-The migrator repository owns numbered SQL migrations and generated database
-documentation. The backend consumes that schema but does not migrate it at
+The [migrator](https://github.com/zoff-music/vibes-migrator) owns numbered SQL
+migrations and the [generated schema diagrams](https://github.com/zoff-music/vibes-migrator/tree/main/docs/db). The backend consumes that schema but does not migrate it at
 startup. Schema-dependent changes are released in compatible order: migrator,
 backend, then frontend consumers. Old and new application instances may overlap
 during a rolling deployment.
 
-The backend ships as a static Go binary in a scratch image. Frontend SSR apps
-use the shared Node serving package; Cast and Tizen have separate DOM delivery
-targets. Desktop installers for macOS, Windows, and Linux ship through their own
-release pipeline.
-Mobile and Android TV use local native builds and their Expo/EAS release
-configuration, independent of web deployment. Documentation-only updates do not
-require a native app release.
+The backend ships as a static Go binary in a scratch image. Platform, Admin
+and Cast have separate web builds. Embed and Remote ship with Platform.
+Desktop installers and Raycast bundles follow the desktop release. Mobile
+and Android TV use Expo/EAS release builds. Tizen has a separately packaged
+and signed web application.
 
 ## Process lifecycle
 

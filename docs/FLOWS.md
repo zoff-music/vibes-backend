@@ -14,3 +14,5 @@ The sequence diagrams are grouped by product domain:
 - [Provider authorization and token refresh](flows/authorization.md)
 - [MUSIC/WATCH room creation, settings, and discovery](flows/rooms.md)
 - [Cast receiver connection](flows/casting.md)
+- [MCP agent access and room permissions](flows/agents.md)
+- [Public page measurements and admin reports](flows/measurements.md)

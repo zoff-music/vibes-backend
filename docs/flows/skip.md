@@ -1,8 +1,9 @@
 # Skip the Current Playlist Item
 
-Host mode only permits the host to skip. Server mode may either skip immediately
-or collect democratic skip votes according to room settings. This authority
-model applies to both MUSIC and WATCH rooms.
+When skipping is disabled, only a room administrator may skip. Host mode
+also rejects callers who are neither the host nor an administrator. An
+eligible host skips immediately. Otherwise democratic voting applies when
+enabled for participants. Both MUSIC and WATCH use these checks.
 
 ```mermaid
 sequenceDiagram
@@ -27,8 +28,9 @@ sequenceDiagram
     else Item is skipped
         DB->>DB: Select next playlist item and update playback
         DB-->>API: New playback state
-        API->>DB: Load updated playlist
-        API->>Events: Publish playlist_items_update and playback_update
+        API->>DB: Read the skipped item's position if it remains
+        API->>Events: Publish playlist_item_updated or playlist_item_removed
+        API->>Events: Publish playback_update
         API-->>Platform: Skip result
         Events-->>Platform: New item and playlist
     end

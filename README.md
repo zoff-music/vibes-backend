@@ -1,9 +1,8 @@
 # Vibes Backend
 
-Go API and background processing for [Zoff](https://zoff.me), a free shared
-MUSIC queues for listening together and WATCH rooms for watching together.
-Participants join without creating an account;
-each room has its own settings and optional administrator password.
+The Go backend for [Zoff](https://zoff.me) coordinates shared music queues
+and watch parties. Participants join without an account. Each room has its
+own settings and optional administrator password.
 
 ## Architecture Overview
 
@@ -12,7 +11,8 @@ each room has its own settings and optional administrator password.
 See the [full architecture](docs/ARCHITECTURE.md) for application boundaries,
 storage, permissions, event delivery, and deployment lifecycle. The
 [application flow diagrams](docs/FLOWS.md) walk through joining rooms, chat,
-playlist imports, generation, playback, and remote control.
+playlist imports, generation, playback, remote control, agent access and page
+measurements.
 
 ## Features
 
@@ -53,7 +53,7 @@ metadata. See the [tool guide](docs/MCP.md) for setup, queue and playback exampl
 
 - Go matching [go.mod](go.mod), currently 1.27.5 or newer.
 - PostgreSQL with the migrator's schema applied before starting the backend.
-- Redis, required for event replay, caches, and remote state even when rate
+- Redis, required for event delivery, replay and caches even when rate
   limiting is disabled.
 - Credentials for the music and playlist-generation providers you enable.
 
@@ -175,8 +175,10 @@ use a temporary Docker configuration that is removed after publishing or failure
 | `server/server.go`, `server/router.go` | Client initialization, routing, middleware policies, and shutdown |
 | `server/internal/handler` | Explicit HTTP handlers and scheduled app-event handlers |
 | `server/internal/event` | Scheduled-event wiring and dispatch |
-| `client/database` | Atomic prepared PostgreSQL operations, row scanning, and domain mapping |
-| `client/redis` | Replay streams, caches, pairing state, and rate-limit storage |
+| `client/database` | PostgreSQL state including sessions, remote pairing, presence and jobs |
+| `client/redis` | Replay streams, caches, short-lived claims and rate limits |
+| `client/zoff` | Loopback HTTP client for agent tools |
+| `client/plausible` | Activity event forwarding |
 | `client/youtube`, `client/soundcloud` | Music-provider APIs |
 | `client/gemini`, `client/jev` | Playlist generation and room-name moderation APIs |
 | `vibe` | Domain types, payloads, validation, and narrow capability interfaces |
