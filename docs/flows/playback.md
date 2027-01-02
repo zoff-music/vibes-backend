@@ -31,8 +31,7 @@ sequenceDiagram
     loop Backend review when a playing item is due
         API->>DB: Claim one due playback
         DB->>DB: Advance to next queued playlist item
-        DB-->>API: New playback state
-        API->>DB: Look up the previous item's new position
+        DB-->>API: New playback state and previous item's position or removal
         API->>Events: Publish playback_update
         alt Previous item remains in queue
             API->>Events: Publish playlist_item_updated with position
