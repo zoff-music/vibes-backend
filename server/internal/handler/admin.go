@@ -9,6 +9,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -847,6 +848,71 @@ func AdminChangelogReactions(db vibe.AdminChangelogReactionSearcher) http.Handle
 		_, writeErr := w.Write(body)
 		if writeErr != nil && r.Context().Err() == nil {
 			log.Printf("error writing response in AdminChangelogReactions: %v", writeErr)
+		}
+	}
+}
+
+// AdminMeasurements reports visit cohorts by first observation in Oslo time.
+//
+// @Summary Get landing page, funnel, placement and experiment aggregates
+// @Tags admin
+// @Produce json
+// @Param days query int false "Cohort length in days" Enums(1,7,28)
+// @Param offset query int false "Days since last included date, 0 for today" minimum(0) maximum(29)
+// @Param source query string false "Referrer category"
+// @Param device query string false "Viewport category"
+// @Param entry query string false "First measured page"
+// @Success 200 {array} vibe.MeasurementGroup
+// @Failure 400,401,403,500 {object} vibe.ErrorResponse
+// @Router /api/v1/admin/measurements [get]
+func AdminMeasurements(db vibe.MeasurementFetcher) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		admin, ok := helper.GetAdminUserFromContext(r.Context())
+		if !ok || admin == nil || admin.IsEmpty() {
+			handleError(
+				w,
+				fmt.Errorf("error unauthorized: admin required"),
+				http.StatusUnauthorized,
+				false,
+			)
+			return
+		}
+		q := r.URL.Query()
+		search := vibe.MeasurementSearch{Days: 7, Offset: 1, Source: q.Get("source"), Device: q.Get("device"), Entry: q.Get("entry")}
+		var err error
+		if q.Has("days") {
+			search.Days, err = strconv.Atoi(q.Get("days"))
+		}
+		if err == nil && q.Has("offset") {
+			search.Offset, err = strconv.Atoi(q.Get("offset"))
+		}
+		if err != nil || (search.Days != 1 && search.Days != 7 && search.Days != 28) || search.Offset < 0 || search.Offset > 29 ||
+			!slices.Contains([]string{"", "direct", "google", "search", "referral", "internal"}, search.Source) ||
+			!slices.Contains([]string{"", "wide", "narrow"}, search.Device) ||
+			!slices.Contains([]string{"", "home", "listening", "watching", "queue", "videos", "cinema", "apps", "rooms", "faq", "explore", "create"}, search.Entry) {
+			handleError(
+				w,
+				fmt.Errorf("error invalid measurement filters"),
+				http.StatusBadRequest,
+				false,
+			)
+			return
+		}
+		groups, err := db.ListMeasurements(r.Context(), search)
+		if err != nil {
+			handleError(
+				w,
+				fmt.Errorf("error reading measurements: %w", err),
+				http.StatusInternalServerError,
+				true,
+			)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		err = json.NewEncoder(w).Encode(groups)
+		if err != nil {
+			log.Printf("error writing response in AdminMeasurements: %v", err)
+			return
 		}
 	}
 }

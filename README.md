@@ -113,6 +113,24 @@ Plausible can return HTTP 202 for filtered events. Check the response for
 both `i` and `interactive` when specified so Plausible CE 3.2.1 honors
 non-interactive `Playback` events.
 
+### Page measurements
+
+Deploy migration 0049 from `zoff-music/vibes-migrator` before this backend,
+then deploy Platform and Admin from `zoff-music/vibes-frontend`. Reverse that
+order on rollback. `POST /api/v1/measurements` is a rate-limited, cookie-free
+collector for fixed public page labels. Snapshots from the same view update
+monotonically. Browser observations are untrusted and must never determine
+permissions, billing or authoritative room counts. Every five minutes each pod removes
+at most 5,000 observations older than 60 days. The time index and row locks
+let concurrent workers drain an overdue backlog in small batches.
+
+`GET /api/v1/admin/measurements` requires a verified admin and exposes only
+aggregate counts. `days` accepts 1, 7 or 28. `offset` is the number of days
+since the last included Oslo date. The default of 1 excludes today. Optional
+filters are `entry`, `source` and `device`. Visits crossing midnight belong
+to the day of their first observation. The placement mask uses the append-only
+ordering in the frontend measurement schema. Slot 5 is the Start room button.
+
 ### Checks and Builds
 
 ```bash

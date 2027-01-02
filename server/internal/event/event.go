@@ -93,6 +93,11 @@ func GetAppEvents(
 			},
 		},
 		{
+			Name:    "CleanupMeasurements",
+			Rate:    5 * time.Minute,
+			Handler: &handler.CleanupMeasurements{DB: db},
+		},
+		{
 			Name: "CleanupRoomGenerations",
 			Rate: 10 * time.Minute,
 			Handler: &handler.CleanupRoomGenerations{

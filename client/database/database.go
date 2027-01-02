@@ -27,6 +27,11 @@ type Client struct {
 	roomGenerationMaxDailyCount            int
 	roomGenerationMaxExistingPlaylistItems int
 
+	// Measurement statements
+	RecordMeasurementStatement         *sql.Stmt
+	ListMeasurementsStatement          *sql.Stmt
+	DeleteExpiredMeasurementsStatement *sql.Stmt
+
 	// Room statements
 	GetRoomV2Statement                         *sql.Stmt
 	GetRoomByNameV2Statement                   *sql.Stmt
@@ -242,6 +247,10 @@ func (c *Client) Init(ctx context.Context, cfg *config.Config) error {
 		c.prepareCompleteRoomNameReviewStmt,
 		c.prepareUpdateAdminRoomStmt,
 		c.prepareDeleteAdminRoomStmt,
+		// Measurement statements
+		c.prepareRecordMeasurementStmt,
+		c.prepareListMeasurementsStmt,
+		c.prepareDeleteExpiredMeasurementsStmt,
 		// Admin user statements
 		c.prepareGetAdminUserStmt,
 		c.prepareGetAdminSessionStmt,
@@ -461,6 +470,9 @@ func (c *Client) Close() error {
 		c.CompleteRoomNameReviewStatement,
 		c.UpdateAdminRoomStatement,
 		c.DeleteAdminRoomStatement,
+		c.RecordMeasurementStatement,
+		c.ListMeasurementsStatement,
+		c.DeleteExpiredMeasurementsStatement,
 		c.GetAdminUserStatement,
 		c.GetAdminSessionStatement,
 		c.UpdateSessionModeratorStatement,
