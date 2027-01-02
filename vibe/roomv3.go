@@ -6,14 +6,15 @@ import (
 	"fmt"
 )
 
+// PublicRoomV3 includes a playback snapshot even when the room is idle.
 type PublicRoomV3 struct {
 	ID                  string        `json:"id"`
 	Name                string        `json:"name"`
 	RoomType            RoomType      `json:"roomType"`
 	ListenerCount       int           `json:"listenerCount"`
 	PlaylistItemCount   int           `json:"playlistItemCount"`
-	IsPlaying           bool          `json:"isPlaying,omitempty"`
-	CurrentPlaylistItem *PlaylistItem `json:"currentPlaylistItem,omitempty"`
+	IsPlaying           bool          `json:"isPlaying"`
+	CurrentPlaylistItem *PlaylistItem `json:"currentPlaylistItem"`
 }
 
 type PublicRoomResultV3 struct {

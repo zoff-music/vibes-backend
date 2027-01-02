@@ -105,6 +105,14 @@ the exact request/response fields for each supported route.
 
 ### Room Management
 
+#### Look up saved rooms (v3)
+`GET /api/v3/rooms?ids=electro,cinema&from=0&to=1`
+
+Supply up to 20 stored IDs to get [room summaries](flows/rooms.md#paginated-room-summaries)
+in request order without joining the rooms. Each summary includes listener
+and playlist counts, `isPlaying` and `currentPlaylistItem`. A paused room can
+still have a current item. Missing and flagged rooms are omitted.
+
 #### Browse Public Rooms (v3)
 `GET /api/v3/rooms/public?roomType=MUSIC&live=true&from=0&to=9`
 
@@ -126,7 +134,7 @@ cast receivers only count as one listener when there are no other listeners.
 ```json
 {
   "rooms": [
-    { "id": "electro", "name": "electro", "roomType": "MUSIC", "listenerCount": 3, "playlistItemCount": 24 }
+    { "id": "electro", "name": "electro", "roomType": "MUSIC", "listenerCount": 3, "playlistItemCount": 24, "isPlaying": false, "currentPlaylistItem": null }
   ],
   "from": 0,
   "to": 0,
