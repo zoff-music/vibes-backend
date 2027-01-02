@@ -151,6 +151,15 @@ func TestCreateMeasurements(t *testing.T) {
 	unseen.Clicked = 1
 	duplicate := valid
 	duplicate.VisitID = valid.ViewID
+	first := valid
+	first.Page = "create"
+	first.Variant = "start-v1-control"
+	another := first
+	another.Variant = "start-v1-shortcut"
+	wrongPage := first
+	wrongPage.Page = "home"
+	unlisted := first
+	unlisted.Variant = "start-v1-other"
 	type testCase struct {
 		name   string
 		value  vibe.Measurement
@@ -166,6 +175,10 @@ func TestCreateMeasurements(t *testing.T) {
 		{"invalid funnel", impossible, "", 400, 0},
 		{"click without impression", unseen, "", 400, 0},
 		{"reused identifier", duplicate, "", 400, 0},
+		{"first setup A", first, "", 204, 1},
+		{"first setup B", another, "", 204, 1},
+		{"wrong experiment page", wrongPage, "", 400, 0},
+		{"invalid assignment", unlisted, "", 400, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

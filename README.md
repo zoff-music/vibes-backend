@@ -131,6 +131,14 @@ filters are `entry`, `source` and `device`. Visits crossing midnight belong
 to the day of their first observation. The placement mask uses the append-only
 ordering in the frontend measurement schema. Slot 5 is the Start room button.
 
+The Start room test accepts two extra setup labels, `start-v1-control` and
+`start-v1-shortcut`, for the first measured setup visit per browser since
+enrollment began. The browser marks that visit locally. Each of these variant
+rows is a subset of the corresponding all-visit `control` or `shortcut` row.
+Never add them together. Historical visits remain in the all-visit report.
+The collector receives neither a persistent browser ID nor the group cookie.
+Deploy support for these labels before enabling them in the web tracker.
+
 ### Checks and Builds
 
 ```bash

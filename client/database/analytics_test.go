@@ -93,6 +93,56 @@ func TestMeasurements(t *testing.T) {
 			if found != 6 {
 				t.Fatalf("missing groups %+v", groups)
 			}
+			// Mark two setup views from one first visit, followed by a repeat.
+			// Keep the original all-visit report and the funnel unchanged.
+			initial := setup
+			initial.VisitID = uuid.New()
+			initial.ViewID = uuid.New()
+			initial.Variant = "start-v1-" + tt.variant
+			second := initial
+			second.ViewID = uuid.New()
+			second.Submitted = true
+			second.Created = true
+			repeat := setup
+			repeat.VisitID = uuid.New()
+			repeat.ViewID = uuid.New()
+			for _, m := range []vibe.Measurement{initial, second, second, repeat} {
+				err = c.RecordMeasurement(ctx, m)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			groups, err = c.ListMeasurements(ctx, filter)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found = 0
+			for _, g := range groups {
+				switch g.Kind {
+				case "variant":
+					switch g.Label {
+					case initial.Variant:
+						if g.Visits != 1 || g.Created != 1 || g.Views != 2 {
+							t.Fatalf("unexpected first visit %+v", g)
+						}
+					case tt.variant:
+						if g.Visits != 3 || g.Created != 2 || g.Views != 5 {
+							t.Fatalf("unexpected all visits %+v", g)
+						}
+					default:
+						t.Fatalf("unexpected variant %+v", g)
+					}
+					found++
+				case "total":
+					if g.Visits != 3 || g.Views != 6 || g.Created != 2 {
+						t.Fatalf("unexpected funnel %+v", g)
+					}
+					found++
+				}
+			}
+			if found != 3 {
+				t.Fatalf("incomplete report %+v", groups)
+			}
 			filter.Device = "wide"
 			groups, err = c.ListMeasurements(ctx, filter)
 			if err != nil || len(groups) != 1 || groups[0].Visits != 0 {
@@ -120,7 +170,7 @@ func TestMeasurements(t *testing.T) {
                     SELECT count(*) FILTER (WHERE a.received_at < now() - interval '60 days'), count(*)
                     FROM measurements a
                 `).Scan(&expired, &total)
-				if err != nil || expired != wantExpired || total != wantExpired+3 {
+				if err != nil || expired != wantExpired || total != wantExpired+6 {
 					t.Fatalf("retention: expired=%d total=%d err=%v", expired, total, err)
 				}
 			}

@@ -140,7 +140,9 @@ func (m Measurement) Valid() bool {
 		}
 	}
 	if m.Page == "create" {
-		if m.Variant != "control" && m.Variant != "shortcut" && m.Variant != "" {
+		switch m.Variant {
+		case "", "control", "shortcut", "start-v1-control", "start-v1-shortcut":
+		default:
 			return false
 		}
 	} else if m.Variant != "" || m.Submitted || m.Created {
