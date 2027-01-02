@@ -167,10 +167,18 @@ the endpoint lists only eligible public rooms, using the same public settings,
 admin protection, enabled-provider and flagged-room filters as public discovery.
 Private rooms are never returned unless their exact ID is in the supplied list.
 
-The response reuses the existing display metadata: ID, name, room type, active
-listener count and enabled-provider playlist item count. It exposes no
-credentials, settings or participant details and creates no room membership.
+Each summary includes the room ID, name, type, active listener count,
+enabled-provider playlist item count and a playback snapshot. Both this
+endpoint and public discovery return `isPlaying` and `currentPlaylistItem`.
+A paused room can still have a current item. A null item means the snapshot
+has no current item to display. No additional playback read is needed.
+The response exposes no credentials, settings or participant details and
+creates no room membership.
 One prepared query uses the existing participant-count and room-row mapping
 patterns, including one listener for an otherwise unattended Cast receiver.
 Responses use `Cache-Control: private, no-store` and the normal room-read rate
-limit. Platform uses this endpoint for its server-rendered recent-room tab.
+limit. On Home and Explore, Platform server-renders the selected saved list
+using up to 12 IDs for the visible page. Desktop, mobile and TV also select
+a page before reading summaries. A user approaching another tab, filter or
+page can trigger a prefetch for that target. Clients match results by ID
+because the response can omit rooms.
