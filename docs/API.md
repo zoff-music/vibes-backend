@@ -61,7 +61,8 @@ add it by provider link or ID. The backend supplies the metadata.
 | `/api/v2/rooms/{id}/states` | Playlist-item playback state and controls |
 | `POST /api/v2/rooms/{id}/failures` | Report provider playback restrictions |
 | `POST /api/v2/rooms/{id}/playlists` | Validate and stage playlist imports for the room type |
-| `POST /api/v2/rooms/generation` | Generate a new MUSIC or WATCH room |
+| `POST /api/v1/generations` and `GET /api/v1/generations/{id}` | Queue a prompt and follow its [generation status](flows/generation.md) until a room is available |
+| `POST /api/v2/rooms/generation` | Create a named MUSIC or WATCH room immediately and queue generation |
 | `GET /api/v3/rooms/{id}/events` | Playlist-item snapshots, deltas and host updates |
 | `GET /api/v3/rooms/public?roomType=WATCH` | Public discovery filtered by room type |
 | `GET /api/v2/stats?roomType=WATCH` | Community totals for that type |
@@ -93,11 +94,9 @@ the exact request/response fields for each supported route.
 - Skip settings apply to all users
 
 ### Host Mode (`"host"`)
-- Only the host can control playback (play/pause/seek/skip)
-- Other users can only add songs and vote
-- Host is the room creator or assigned user
-- Great for parties with a DJ
-- Democratic skip voting disabled (host decides)
+- The active host controls shared play, pause and seek.
+- Adding, voting and [skipping](flows/skip.md) follow the room’s permissions.
+- If the host leaves, the backend checks for an eligible replacement.
 
 ---
 
@@ -182,21 +181,17 @@ additive; this query also works before the migration is applied.
 #### Suggest Room Name
 `GET /api/v1/rooms/suggestions`
 
-Returns an easy-to-say, currently available room name for the create-room form:
-
-```json
-{
-  "name": "fly-banana-otter"
-}
-```
+Returns `name`, `token` and `expiresAt` for a suggestion reserved to this
+session. To reserve a specific name, send it to `POST /api/v1/rooms/reservations`.
+Pass the token as `reservationToken` when creating the room.
 
 ---
 
 #### Check Whether a Room Exists
 `HEAD /api/v1/rooms/{id}`
 
-Returns `200 OK` when the room ID exists and `404 Not Found` when it is
-available.
+Returns `200 OK` when the room ID exists and `404 Not Found` otherwise.
+A missing room can still have a pending reservation.
 
 ---
 
@@ -205,21 +200,24 @@ available.
 
 ---
 
-#### Create Session (Join Room / Authenticate as Admin)
+#### Set the first room password or sign in as room administrator
 `POST /api/v2/rooms/{id}/sessions`
 
 **Request Body:**
 ```json
 {
-  "nickname": "DJ Cool",
-  "password": "optional-admin-password"
+  "password": "room-admin-password"
 }
 ```
 
----
+Joining playback uses the [room event stream](flows/sessions.md).
+Use `DELETE /api/v2/rooms/{id}/sessions` to give up room admin access.
 
-#### Update Room Settings (Admin/Host Only)
+#### Update Room Settings
 `PATCH /api/v2/rooms/{id}/settings`
+
+A password-protected room requires room administrator access to update settings.
+Being the playback host alone does not grant this permission.
 
 ---
 
@@ -237,11 +235,15 @@ page of at most 100 items, or omit both to request the full list.
 #### Add Playlist Item to Queue
 `POST /api/v3/rooms/{id}/items`
 
+Use the ID and duration from a recent [provider lookup](flows/search.md).
+The backend verifies the item against cached provider metadata.
+
 **Request Body:**
 ```json
 {
   "sourceType": "youtube",
-  "sourceId": "dQw4w9WgXcQ"
+  "sourceId": "dQw4w9WgXcQ",
+  "duration": 213
 }
 ```
 
@@ -267,10 +269,14 @@ page of at most 100 items, or omit both to request the full list.
 #### Update Playback State
 `PUT /api/v2/rooms/{id}/states`
 
+The host can send `play`, `pause` or `seek`. In server mode only a paired
+remote can send a command through this endpoint. It targets that player
+without changing the shared timeline. See [playback modes](flows/playback.md).
+
 **Request Body:**
 ```json
 {
-  "action": "play" | "pause" | "seek",
+  "action": "seek",
   "positionMs": 45000
 }
 ```
@@ -286,6 +292,10 @@ page of at most 100 items, or omit both to request the full list.
 
 #### Subscribe to Room Events
 `GET /api/v3/rooms/{id}/events`
+
+Use `playlist=full`, `playlist=changes` or `playlist=none` to select queue
+delivery. Set `members=false` to omit member profiles. See
+[stream selection and replay](flows/sessions.md) for reconnect behavior.
 
 ---
 
@@ -322,6 +332,7 @@ page of at most 100 items, or omit both to request the full list.
 **Request Body:**
 ```json
 {
+  "username": "admin",
   "password": "global-admin-password"
 }
 ```
@@ -348,13 +359,16 @@ Requires an admin session. Returns listener names, room names and room IDs group
 #### Delete Room
 `DELETE /api/v2/admin/rooms/{id}`
 
-Returns `204 No Content` and publishes the refreshed room list through the admin
-event stream.
+Returns `204 No Content` and notifies the admin stream of the removed room ID.
 
 ---
 
 #### Global Admin Events (SSE)
-`GET /api/v2/admin/events`
+`GET /api/v3/admin/events`
+
+Each connection starts with an `admin_rooms_update` snapshot. The stream then
+sends `admin_room_update` for one room or `admin_room_removed` for a deleted ID.
+Reconnect to replace the snapshot.
 
 ---
 

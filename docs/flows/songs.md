@@ -9,7 +9,7 @@ playlist-item endpoints and v3 events.
 
 Manual additions receive the adding listener's vote. Their queue position is
 determined by the database's vote and timestamp ordering, not by appending the
-item in the client. The existing ordered-playlist read supplies that position.
+item in the client. A position query returns the affected item and queue size.
 The v3 stream receives `playlist_item_updated` with the item and its zero-based
 `position`. Clients insert missing items as well as move existing items for this
 event. Background imports append unvoted items through `playlist_item_added`.
@@ -29,7 +29,7 @@ sequenceDiagram
     API->>API: Validate session, room type, source and cached metadata
     API->>DB: Add playlist item atomically
     DB-->>API: Added or existing item result
-    API->>DB: Load ordered playlist
+    API->>DB: Read item position and queue size
     API->>Events: Publish playlist_item_updated with position
 
     opt First item in the room
@@ -37,7 +37,7 @@ sequenceDiagram
         API->>Events: Publish playback_update
     end
 
-    API-->>Platform: Playlist item result
+    API-->>Platform: 201 added or 200 existing item with vote outcome
     Events-->>Platform: Updated playlist and playback
 ```
 
@@ -91,7 +91,7 @@ sequenceDiagram
         API-->>Platform: 409 Conflict
     else Vote accepted
         DB-->>API: Vote recorded
-        API->>DB: Load newly ordered playlist
+        API->>DB: Read the voted item and its new position
         API->>Events: Publish playlist_item_updated with new position
         API-->>Platform: 204 No Content
         Events-->>Platform: Updated playlist order

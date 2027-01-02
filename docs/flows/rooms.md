@@ -42,7 +42,7 @@ sequenceDiagram
     participant DB as PostgreSQL
 
     Listener->>Platform: Request a room-name suggestion
-    Platform->>API: GET /rooms/suggestions
+    Platform->>API: GET /api/v1/rooms/suggestions
     API->>DB: Select one unconsumed generated name
     DB->>DB: Lock candidate and create session reservation
     DB-->>API: Name, reservation token and expiry
@@ -62,13 +62,13 @@ sequenceDiagram
     participant DB as PostgreSQL
 
     Listener->>Platform: Enter room name
-    Platform->>API: HEAD /rooms/{slug}
+    Platform->>API: HEAD /api/v1/rooms/{id}
     API->>DB: Check existing room
     DB-->>API: Exists or available
     API-->>Platform: 200 exists or 404 available
 
     Listener->>Platform: Continue creating room
-    Platform->>API: POST /rooms/reservations
+    Platform->>API: POST /api/v1/rooms/reservations
     API->>DB: Reserve normalized name for session
 
     alt Name is available
@@ -84,7 +84,7 @@ sequenceDiagram
 
 The selected experience becomes the immutable `roomType`. It defaults to MUSIC
 when omitted; WATCH only permits YouTube. Playback `mode` remains a separate
-choice. Legacy v1 creation continues to create MUSIC rooms.
+choice. Public rooms require an administrator password.
 
 ```mermaid
 sequenceDiagram
@@ -100,7 +100,7 @@ sequenceDiagram
     opt Password was supplied
         API->>API: Hash room administrator password
     end
-    API->>DB: Create typed room using reservation token
+    API->>DB: Create typed room and consume any matching reservation
     DB-->>API: Created room
     API-->>Platform: 201 Room
     Platform->>Platform: Navigate to room
@@ -131,13 +131,13 @@ sequenceDiagram
 
 ```mermaid
 sequenceDiagram
-    actor Participant
+    actor Visitor as Participant
     participant Platform
     participant API as Vibes backend
     participant DB as PostgreSQL
     participant Cache as Redis
 
-    Participant->>Platform: Select MUSIC or WATCH
+    Visitor->>Platform: Select MUSIC or WATCH
     Platform->>API: GET /api/v3/rooms/public?roomType=MUSIC or WATCH
     API->>DB: Filter public rooms by type and requested live state
     DB-->>API: Matching rooms and pagination totals

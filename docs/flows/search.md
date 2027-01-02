@@ -21,22 +21,20 @@ sequenceDiagram
     DB-->>API: MUSIC or WATCH and provider settings
     API->>API: Reject disabled provider or SoundCloud in WATCH
 
-    opt Provider search caching is enabled
-        API->>Cache: Read normalized provider, room type and query key
-        alt Cached results exist
-            Cache-->>API: Cached provider items
-            API-->>Platform: Search results
-        else Cache miss
-            API->>Provider: Search with room-type policy
-            Provider-->>API: Eligible provider items and restriction metadata
-            API->>Cache: Cache normalized items under room-type key
-            API-->>Platform: Search results
-        end
-    end
-
-    opt Provider search caching is not enabled
+    API->>Cache: Get or claim search by provider, room type and normalized query
+    alt Cached result
+        Cache-->>API: Matching items or cached empty result
+    else Search claimed
         API->>Provider: Search with room-type policy
-        Provider-->>API: Eligible provider items and restriction metadata
-        API-->>Platform: Search results
+        Provider-->>API: Eligible items and restriction metadata
+        API->>Cache: Store the normalized result
     end
+    API->>DB: Record search usage
+    API->>Cache: Cache verified items for additions and imports
+    API-->>Platform: Search results
 ```
+
+Concurrent requests for the same search wait briefly for the claim holder's
+result. A second cache check after claiming avoids repeating a completed
+request. Search results and verified item metadata have separate lifetimes.
+A cached search can supply fresh item entries for subsequent queue operations.

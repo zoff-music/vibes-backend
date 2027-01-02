@@ -2,11 +2,10 @@
 
 ## Import a provider playlist
 
-The HTTP handler validates permissions and resolves provider metadata before
-publishing work. Items are staged one by one; an incomplete staging attempt is
-not visible as a runnable import. WATCH permits only YouTube and accepts eligible
-videos across categories. MUSIC accepts music-category YouTube items and enabled
-SoundCloud items. Both reject live, made-for-kids and non-embeddable YouTube videos.
+The HTTP handler checks room permissions and enabled providers before staging
+an import. WATCH accepts eligible YouTube videos across categories. MUSIC
+accepts YouTube music videos and enabled SoundCloud tracks. Live, made-for-kids
+and non-embeddable YouTube videos are excluded.
 
 ```mermaid
 sequenceDiagram
@@ -21,39 +20,39 @@ sequenceDiagram
     Listener->>App: Import selected playlist items
     App->>API: POST /api/v2/rooms/{id}/playlists
     API->>DB: Read room type, settings and administrator state
-    alt Import is not permitted
-        API-->>App: Permission error with user-facing reason
-    else Import is permitted
-        API->>Cache: Load metadata cached during provider playlist lookup
-        Cache-->>API: Verified provider items
-        API->>API: Validate every selected item against room type
-        loop Each accepted item
-            API->>DB: Stage complete item with explicit position
-        end
-        API->>DB: Validate staged set and publish import
-        API-->>App: Import accepted
-        loop Scheduled every 100 ms
+    API->>API: Check permissions, sources and item references
+    API->>Cache: Read verified metadata by provider and source ID
+    Cache-->>API: Cached items and known unavailable entries
+    API->>API: Deduplicate, skip unavailable items and enforce room type
+    alt Verification missing or no eligible items remain
+        API-->>App: 400 with a reason
+    else Eligible items remain
+        API->>DB: Stage ordered items in one insert
+        API->>DB: Publish import only if the count matches
+        API-->>App: 202 with importId and queuedCount
+        loop Every 100 ms while work is available
             Worker->>DB: Claim one pending item with a retry lease
-            Worker->>DB: Add item atomically or resolve its existing identity
+            Worker->>DB: Add item or resolve its existing identity
             DB-->>Worker: Playlist item and playback result
-            Worker->>Events: Publish queue and playback changes
-            Events-->>App: Playlist-item delta and playback update
+            opt New item or retry
+                Worker->>Events: Publish queue changes and any playback update
+                Events-->>App: Queue delta or retry snapshot via SSE
+            end
             Worker->>DB: Complete pending item after successful publication
         end
     end
 ```
 
-The staging request has a two-minute overall budget, while individual database
-calls remain bounded. Failed staging is cleaned up and abandoned work is covered
-by maintenance. Item identity and position travel together, rather than being
-zipped from parallel SQL arrays. The worker starts playback when an import adds
-the first item to an empty room.
+The staging request has a two-minute budget. PostgreSQL expands the array
+of verified items with `WITH ORDINALITY` to preserve selection order. Workers
+can see the items only after the import record exists. Failed staging triggers
+cleanup, and maintenance removes abandoned work. An empty room starts playing
+when the first item arrives.
 
-Failed event publication leaves the pending item available for the bounded retry
-policy. Retries publish a current queue snapshot instead of repeating an add
-delta, and resolve an existing item ID even when the room allows duplicates.
-Publication precedes completion, so a completion failure may cause a safe state
-refresh on the next attempt rather than silently losing the notification.
+Failed event publication leaves the pending item available for a bounded retry.
+A retry resolves the existing item ID even in rooms that allow duplicates and
+publishes a current queue snapshot. If completion fails after publication,
+the next attempt can safely refresh the queue.
 
 ## Scheduled metadata checks
 

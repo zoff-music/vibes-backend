@@ -6,9 +6,13 @@ The current clients use v2 playback contracts and the v3 room event stream.
 
 ## Server mode
 
-The backend owns playlist progression in server mode. Browser play and pause
-controls may alter local playback, while seek and initial play update the
-authoritative state.
+Play, pause and seek affect only the local player in server mode. The backend
+rejects shared commands with `403`. A [paired remote](remote.md) can target
+one player without changing playback for the room.
+
+The playback worker advances playing items in **both** modes. It checks for
+a due item every 100 ms, starting 100 ms before the scheduled end. Paused
+items do not advance.
 
 ```mermaid
 sequenceDiagram
@@ -19,18 +23,19 @@ sequenceDiagram
     participant Events as Room event stream
 
     Listener->>Platform: Play, pause or seek locally
-    opt Seek or initialize playback
-        Platform->>API: PUT /api/v2/rooms/{id}/states
-        API->>DB: Update authoritative playback state
-        DB-->>API: Playback state
-        API-->>Platform: Playback state
-    end
+    Platform->>Platform: Adjust the provider player on this device
 
-    loop Backend playback review
-        API->>DB: Claim one expired server-mode playback
+    loop Backend review when a playing item is due
+        API->>DB: Claim one due playback
         DB->>DB: Advance to next queued playlist item
         DB-->>API: New playback state
-        API->>Events: Publish playback_update and queue_reordered
+        API->>DB: Look up the previous item's new position
+        API->>Events: Publish playback_update
+        alt Previous item remains in queue
+            API->>Events: Publish playlist_item_updated with position
+        else Previous item was removed
+            API->>Events: Publish playlist_item_removed
+        end
         Events-->>Platform: Apply next playlist item
     end
 ```
@@ -54,7 +59,7 @@ sequenceDiagram
     Listener->>ListenerUI: Adjust provider player locally
     Host->>HostUI: Play, pause or seek
     HostUI->>API: PUT /api/v2/rooms/{id}/states
-    API->>DB: Verify or assign active host
+    API->>DB: Verify the current host
 
     alt Caller is the host
         API->>DB: Persist authoritative playback state
@@ -66,7 +71,7 @@ sequenceDiagram
     end
 
     opt Host becomes inactive
-        API->>DB: Elect an active replacement host
+        API->>DB: Elect a replacement if an eligible participant is active
         API->>Events: Publish new_host
         API->>Events: Publish host handover system activity
         Events-->>ListenerUI: Host assignment update
