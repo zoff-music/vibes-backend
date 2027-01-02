@@ -10,9 +10,9 @@ import (
 	"github.com/zoff-music/vibes-backend/vibe"
 )
 
-// ReviewRoomPlayback handles playback monitoring for server-mode rooms.
+// ReviewRoomPlayback advances due tracks in server and host rooms.
 type ReviewRoomPlayback struct {
-	DB     vibe.ExpiredPlaybackPlaylistItemFetcher
+	DB     vibe.ExpiredPlaybackProcessor
 	Events vibe.RoomBatchEventV3Notifier
 }
 
@@ -28,29 +28,18 @@ func (h *ReviewRoomPlayback) Handle(ctx context.Context, _ []byte) error {
 		return fmt.Errorf("error marshaling playback state payload: %w", err)
 	}
 
-	item, err := h.DB.GetPlaylistItemPosition(
-		ctx,
-		advance.Playback.RoomID,
-		advance.PreviousPlaylistItemID,
-	)
-	if err != nil {
-		return fmt.Errorf("error fetching advanced playlist item position: %w", err)
-	}
-
-	itemPayload, err := json.Marshal(item)
-	if err != nil {
-		return fmt.Errorf("error marshaling playback item position: %w", err)
-	}
-
+	var itemPayload []byte
 	itemEventType := vibe.PlaylistItemUpdated
-	if item.IsEmpty() {
+	if advance.RequeuedItem.IsEmpty() {
 		itemEventType = vibe.PlaylistItemRemoved
 		itemPayload, err = json.Marshal(vibe.PlaylistItemIDUpdate{
 			ID: advance.PreviousPlaylistItemID,
 		})
-		if err != nil {
-			return fmt.Errorf("error marshaling playback item removal: %w", err)
-		}
+	} else {
+		itemPayload, err = json.Marshal(advance.RequeuedItem)
+	}
+	if err != nil {
+		return fmt.Errorf("error marshaling playback item change: %w", err)
 	}
 
 	err = h.Events.NotifyRoomUpdatesV3(ctx, advance.Playback.RoomID, []vibe.RoomEventV3{

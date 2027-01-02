@@ -55,7 +55,12 @@ type PlaybackFailureV2Storage interface {
 	SkipRestrictedPlaylistItem(ctx context.Context, roomID, playlistItemID string) (*PlaybackAdvanceV2, error)
 }
 
-type ExpiredPlaybackPlaylistItemFetcher interface {
-	PlaylistItemPositionFetcher
-	ProcessNextExpiredPlaybackV2(ctx context.Context) (*PlaybackAdvanceV2, error)
+type PlaybackReview struct {
+	Playback               *PlaybackStateV2
+	PreviousPlaylistItemID string
+	RequeuedItem           PlaylistItemPositionUpdate
+}
+
+type ExpiredPlaybackProcessor interface {
+	ProcessNextExpiredPlaybackV2(ctx context.Context) (*PlaybackReview, error)
 }

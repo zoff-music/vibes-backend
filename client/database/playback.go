@@ -192,7 +192,10 @@ func (c *Client) prepareProcessNextExpiredPlaybackV2Stmt() error {
 			SELECT a.room_id
 			FROM playback_state a
 			LEFT JOIN listeners_q b ON b.room_id = a.room_id
-			WHERE a.is_playing AND COALESCE(a.review_at, '-infinity'::timestamptz) <= NOW()
+			-- Bound the range on the partial deadline index. Its lower endpoint
+			-- includes invalidated deadlines that need a live duration check.
+			WHERE a.is_playing AND COALESCE(a.review_at, '-infinity'::timestamptz)
+				BETWEEN '-infinity'::timestamptz AND NOW()
 			ORDER BY COALESCE(b.listener_count, 0) DESC, a.updated_at, a.room_id
 		),
 		locked_playback_q AS (
@@ -241,7 +244,8 @@ func (c *Client) prepareProcessNextExpiredPlaybackV2Stmt() error {
 			WHERE NOT b.remove_on_play
 			AND a.room_id = b.room_id
 			AND a.id = b.current_playlist_item_id
-			RETURNING 1
+			RETURNING a.id, a.room_id, a.source_type, a.source_id, a.provider_url, a.playback_restriction,
+				a.title, a.publisher, a.thumbnail_url, a.duration, a.added_by, a.added_by_nickname, a.added_at
 		),
 		next_playlist_item_q AS (
 			SELECT b.id, a.room_id, b.added_at, b.vote_count
@@ -306,11 +310,29 @@ func (c *Client) prepareProcessNextExpiredPlaybackV2Stmt() error {
 			) AS added_by_nickname,
 			b.added_at,
 			COALESCE(b.vote_count, 0) AS vote_count,
-			(SELECT current_playlist_item_id FROM locked_playback_q) AS previous_playlist_item_id
+			(SELECT current_playlist_item_id FROM locked_playback_q) AS previous_playlist_item_id,
+			e.id, e.room_id, e.source_type, e.source_id, e.provider_url, e.playback_restriction,
+			e.title, e.publisher, e.thumbnail_url, e.duration, e.added_by,
+			COALESCE(f.name, e.added_by_nickname), e.added_at,
+			-- The requeued item has no votes. Only later unvoted items can
+			-- follow it, including legacy items with a NULL timestamp.
+			(SELECT COALESCE(SUM(g.item_count), 0)::BIGINT
+			 FROM room_playlist_item_counts g
+			 WHERE g.room_id = e.room_id AND g.source_type = ANY($1::TEXT[])) AS queue_size,
+			(SELECT COUNT(*)
+			 FROM playlist_items h
+			 WHERE h.room_id = e.room_id AND h.source_type = ANY($1::TEXT[])
+			 AND h.id <> e.id AND ((h.added_at, h.id) > (e.added_at, e.id) OR h.added_at IS NULL)
+			 AND NOT EXISTS (
+			     SELECT 1 FROM playlist_item_votes i
+			     WHERE i.room_id = h.room_id AND i.playlist_item_id = h.id
+			 )) AS following_items
 		FROM updated_playback_q a
 		LEFT JOIN next_playlist_item_q b ON b.id = a.current_playlist_item_id
 		LEFT JOIN playlist_items c ON c.id = b.id
 		LEFT JOIN sessions d ON d.id = c.added_by
+		LEFT JOIN requeued_playlist_item_q e ON e.room_id = a.room_id AND e.source_type = ANY($1::TEXT[])
+		LEFT JOIN sessions f ON f.id = e.added_by
 	`)
 	if err != nil {
 		return fmt.Errorf("error preparing ProcessNextExpiredPlaybackV2Statement: %w", err)
@@ -321,8 +343,8 @@ func (c *Client) prepareProcessNextExpiredPlaybackV2Stmt() error {
 	return nil
 }
 
-// ProcessNextExpiredPlaybackV2 checks for an expired playlistItem, skips it, and returns the new state.
-func (c *Client) ProcessNextExpiredPlaybackV2(ctx context.Context) (*vibe.PlaybackAdvanceV2, error) {
+// ProcessNextExpiredPlaybackV2 advances one due room and returns both event updates.
+func (c *Client) ProcessNextExpiredPlaybackV2(ctx context.Context) (*vibe.PlaybackReview, error) {
 	span, ctx := tracing.StartSpanFromContext(ctx, "ProcessNextExpiredPlaybackV2")
 	defer span.End()
 
@@ -334,7 +356,7 @@ func (c *Client) ProcessNextExpiredPlaybackV2(ctx context.Context) (*vibe.Playba
 		c.enabledProviders,
 	)
 
-	var row playbackAdvanceRow
+	var row playbackReviewRow
 	err := row.scan(r)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -350,21 +372,36 @@ func (c *Client) ProcessNextExpiredPlaybackV2(ctx context.Context) (*vibe.Playba
 
 	state, err := row.Playback.toPlaybackStateV2()
 	if err != nil {
-		return nil, fmt.Errorf("error converting expired playback state: %w", err)
+		return nil, fmt.Errorf("error converting playback state in ProcessNextExpiredPlaybackV2: %w", err)
 	}
 
-	return &vibe.PlaybackAdvanceV2{
+	review := vibe.PlaybackReview{
 		Playback:               state,
 		PreviousPlaylistItemID: row.PreviousPlaylistItemID.String,
-	}, nil
+	}
+	if row.RequeuedItem.ID.Valid {
+		item, err := row.RequeuedItem.toPlaylistItem()
+		if err != nil {
+			return nil, fmt.Errorf("error mapping requeued item in ProcessNextExpiredPlaybackV2: %w", err)
+		}
+		review.RequeuedItem = vibe.PlaylistItemPositionUpdate{
+			PlaylistItem: *item,
+			Position:     row.QueueSize - 1 - row.FollowingItems,
+			QueueSize:    row.QueueSize,
+		}
+	}
+	return &review, nil
 }
 
-type playbackAdvanceRow struct {
+type playbackReviewRow struct {
 	Playback               playbackPlaylistItemRow
 	PreviousPlaylistItemID sql.NullString
+	RequeuedItem           playlistItemRow
+	QueueSize              int
+	FollowingItems         int
 }
 
-func (r *playbackAdvanceRow) scan(row *sql.Row) error {
+func (r *playbackReviewRow) scan(row *sql.Row) error {
 	err := row.Scan(
 		&r.Playback.PlaybackRoomID,
 		&r.Playback.PlaybackCurrentPlaylistItemID,
@@ -386,11 +423,25 @@ func (r *playbackAdvanceRow) scan(row *sql.Row) error {
 		&r.Playback.PlaylistItem.AddedAt,
 		&r.Playback.PlaylistItem.VoteCount,
 		&r.PreviousPlaylistItemID,
+		&r.RequeuedItem.ID,
+		&r.RequeuedItem.RoomID,
+		&r.RequeuedItem.SourceType,
+		&r.RequeuedItem.SourceID,
+		&r.RequeuedItem.ProviderURL,
+		&r.RequeuedItem.PlaybackRestriction,
+		&r.RequeuedItem.Title,
+		&r.RequeuedItem.Publisher,
+		&r.RequeuedItem.ThumbnailURL,
+		&r.RequeuedItem.Duration,
+		&r.RequeuedItem.AddedBySessionID,
+		&r.RequeuedItem.AddedBy,
+		&r.RequeuedItem.AddedAt,
+		&r.QueueSize,
+		&r.FollowingItems,
 	)
 	if err != nil {
-		return fmt.Errorf("error scanning playback advance row: %w", err)
+		return fmt.Errorf("error scanning playback review row: %w", err)
 	}
-
 	return nil
 }
 
@@ -623,6 +674,41 @@ func (c *Client) AdvancePlaybackV2(ctx context.Context, roomID, restrictedPlayli
 		Playback:               state,
 		PreviousPlaylistItemID: row.PreviousPlaylistItemID.String,
 	}, nil
+}
+
+type playbackAdvanceRow struct {
+	Playback               playbackPlaylistItemRow
+	PreviousPlaylistItemID sql.NullString
+}
+
+func (r *playbackAdvanceRow) scan(row *sql.Row) error {
+	err := row.Scan(
+		&r.Playback.PlaybackRoomID,
+		&r.Playback.PlaybackCurrentPlaylistItemID,
+		&r.Playback.PlaybackIsPlaying,
+		&r.Playback.PlaybackPositionMs,
+		&r.Playback.PlaybackUpdatedAt,
+		&r.Playback.PlaylistItem.ID,
+		&r.Playback.PlaylistItem.RoomID,
+		&r.Playback.PlaylistItem.SourceType,
+		&r.Playback.PlaylistItem.SourceID,
+		&r.Playback.PlaylistItem.ProviderURL,
+		&r.Playback.PlaylistItem.PlaybackRestriction,
+		&r.Playback.PlaylistItem.Title,
+		&r.Playback.PlaylistItem.Publisher,
+		&r.Playback.PlaylistItem.ThumbnailURL,
+		&r.Playback.PlaylistItem.Duration,
+		&r.Playback.PlaylistItem.AddedBySessionID,
+		&r.Playback.PlaylistItem.AddedBy,
+		&r.Playback.PlaylistItem.AddedAt,
+		&r.Playback.PlaylistItem.VoteCount,
+		&r.PreviousPlaylistItemID,
+	)
+	if err != nil {
+		return fmt.Errorf("error scanning playback advance row: %w", err)
+	}
+
+	return nil
 }
 
 func (c *Client) SkipRestrictedPlaylistItem(
