@@ -33,7 +33,7 @@ type Config struct {
 
 	DatabaseURL              string        `envconfig:"DATABASE_URL" required:"true"`
 	DatabaseMaxConns         int           `envconfig:"DATABASE_MAX_CONNECTIONS" default:"10"`
-	DatabaseMaxIdleConns     int           `envconfig:"DATABASE_MAX_IDLE_CONNECTIONS" default:"2"`
+	DatabaseMaxIdleConns     int           `envconfig:"DATABASE_MAX_IDLE_CONNECTIONS"`
 	DatabaseMaxIdleTime      time.Duration `envconfig:"DATABASE_MAX_IDLE_TIME" default:"5m"`
 	DatabaseMaxLifetime      time.Duration `envconfig:"DATABASE_MAX_LIFETIME" default:"30m"`
 	RedisURL                 string        `envconfig:"REDIS_URL" required:"true"`
@@ -168,6 +168,12 @@ func LoadConfig() (*Config, error) {
 	}
 	if c.DatabaseMaxConns < 1 {
 		return nil, fmt.Errorf("error validating database maximum connections: must be positive")
+	}
+	// Keep connections for parallel room, playback and queue reads plus workers.
+	// Smaller pools and explicitly configured idle budgets still take precedence.
+	_, idleConfigured := os.LookupEnv("DATABASE_MAX_IDLE_CONNECTIONS")
+	if !idleConfigured {
+		c.DatabaseMaxIdleConns = min(5, c.DatabaseMaxConns)
 	}
 	if c.DatabaseMaxIdleConns < 0 || c.DatabaseMaxIdleConns > c.DatabaseMaxConns {
 		return nil, fmt.Errorf("error validating database idle connections: must be between zero and maximum connections")

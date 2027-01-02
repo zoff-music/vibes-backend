@@ -90,11 +90,15 @@ Go-managed transactions.
 
 Frontend clients issue typed HTTPS requests through `@vibes/api` and subscribe
 to room or remote SSE streams for live updates. The backend coordinates room and
-playback state, persists durable state in PostgreSQL, and uses Redis for retained
-delivery events and short-lived operational data. Scheduled app events run
-inside the Go process. Their handlers
-claim persistent work, advance playback, import or generate playlists, refresh
-provider state, and perform maintenance.
+playback state. PostgreSQL owns sessions, permissions, remote pairings,
+presence, queues, playback, import progress and usage records. PostgreSQL
+maintains counts per room and provider as queue entries change. Room details,
+pagination and discovery read those counts without scanning entire playlists.
+
+Redis holds expiring caches, rate limits, short-lived lookup claims and bounded
+event streams. A cache miss reads PostgreSQL or requests fresh provider
+verification. Scheduled handlers run inside the Go process and claim work in
+PostgreSQL, so losing Redis keys preserves committed changes and pending jobs.
 
 The backend calls provider APIs for search, metadata, playlists and
 authorization. Playback applications use the providers’ official players or
@@ -166,11 +170,15 @@ Paged clients can request `playlist=changes` and reload the visible range on
 item. `members=false` retains counts while omitting member profiles. Start
 without a cursor after changing filters. See [sessions and replay](flows/sessions.md).
 
-Redis replay is bounded by `ROOM_EVENT_REPLAY_MAX_EVENTS` and
-`ROOM_EVENT_REPLAY_MAX_AGE` (defaults: 100 events and 15 minutes). It is a recovery
-window, not a permanent event archive. Chat and room activity share this live
-delivery infrastructure; PostgreSQL stores usage counters, not an unbounded
-message transcript. Clients also bound their rendered message history. A
+Room events are published after the database change. A single Redis operation
+appends related events in order, trims old records and expires each stream.
+`ROOM_EVENT_REPLAY_MAX_EVENTS` and `ROOM_EVENT_REPLAY_MAX_AGE` default to 100
+events and 15 minutes. A missing stream or an expired cursor triggers a fresh
+snapshot. Bulk queue changes publish a signal. Only full-queue subscribers
+load the replacement playlist from PostgreSQL.
+
+Chat and room activity use the same bounded delivery mechanism. PostgreSQL
+stores usage counters. Clients bound their rendered message history, and a
 per-device chat preference hides chat locally without changing the room.
 
 ## Playlist imports and background work
@@ -182,12 +190,11 @@ lookup. One SQL statement stages the eligible items in order. A second
 statement publishes the import only if the staged count matches. The response
 returns an import ID and queued count without waiting for the worker to finish.
 
-The scheduled import handler processes one item per invocation at a 100 ms
-interval. Queue changes are broadcast as normal room events, and importing into
-an empty room initializes playback. Failed staging is cleaned up; maintenance
-also handles abandoned imports. Generation, metadata refresh, playback
-progression, and cleanup are separate scheduled flows with bounded work and
-concurrency-safe database claims where needed.
+The import handler checks for work every 500 ms while idle and waits 100 ms
+after processing an item. Importing into an empty room initializes playback.
+Maintenance removes abandoned imports. The [playback worker](flows/playback.md)
+checks every 100 ms while idle and waits 50 ms after advancing a room. Both
+workers claim one item per invocation and skip rows locked by other workers.
 
 YouTube provider lookups exclude videos marked as made for kids from searches,
 direct track lookups, playlist imports, and generated selections. Playlist

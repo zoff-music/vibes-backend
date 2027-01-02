@@ -165,22 +165,18 @@ func (c *Client) prepareGetRoomV2Stmt() error {
 			) AS generation_error,
 			a.flagged,
 			ARRAY_TO_STRING(ARRAY(
-				SELECT DISTINCT g.source_type
-				FROM UNNEST($4::TEXT[]) g(source_type)
-				WHERE EXISTS (
-					SELECT 1
-					FROM playlist_items h
-					WHERE h.room_id = a.id AND h.source_type = g.source_type
-				)
+				SELECT g.source_type
+				FROM room_playlist_item_counts g
+				WHERE g.room_id = a.id AND g.source_type = ANY($4::TEXT[]) AND g.item_count > 0
 				ORDER BY g.source_type
 			), ',') AS active_sources,
 			(
 				SELECT GREATEST(
-					COUNT(*) FILTER (WHERE i.is_active_listener AND NOT i.is_cast_receiver),
-					LEAST(COUNT(*) FILTER (WHERE i.is_cast_receiver), 1)
+					COUNT(*) FILTER (WHERE h.is_active_listener AND NOT h.is_cast_receiver),
+					LEAST(COUNT(*) FILTER (WHERE h.is_cast_receiver), 1)
 				)
-				FROM room_users i
-				WHERE i.room_id = a.id AND i.last_seen_at > $5
+				FROM room_users h
+				WHERE h.room_id = a.id AND h.last_seen_at > $5
 			) AS user_count
 		FROM rooms a
 		JOIN room_settings b
@@ -283,22 +279,18 @@ func (c *Client) prepareGetRoomByNameV2Stmt() error {
 			) AS generation_error,
 			a.flagged,
 			ARRAY_TO_STRING(ARRAY(
-				SELECT DISTINCT g.source_type
-				FROM UNNEST($4::TEXT[]) g(source_type)
-				WHERE EXISTS (
-					SELECT 1
-					FROM playlist_items h
-					WHERE h.room_id = a.id AND h.source_type = g.source_type
-				)
+				SELECT g.source_type
+				FROM room_playlist_item_counts g
+				WHERE g.room_id = a.id AND g.source_type = ANY($4::TEXT[]) AND g.item_count > 0
 				ORDER BY g.source_type
 			), ',') AS active_sources,
 			(
 				SELECT GREATEST(
-					COUNT(*) FILTER (WHERE i.is_active_listener AND NOT i.is_cast_receiver),
-					LEAST(COUNT(*) FILTER (WHERE i.is_cast_receiver), 1)
+					COUNT(*) FILTER (WHERE h.is_active_listener AND NOT h.is_cast_receiver),
+					LEAST(COUNT(*) FILTER (WHERE h.is_cast_receiver), 1)
 				)
-				FROM room_users i
-				WHERE i.room_id = a.id AND i.last_seen_at > $5
+				FROM room_users h
+				WHERE h.room_id = a.id AND h.last_seen_at > $5
 			) AS user_count
 		FROM rooms a
 		JOIN room_settings b
@@ -1180,50 +1172,34 @@ func (c *Client) DeleteExpiredRoomNameReservations(
 
 func (c *Client) prepareSearchPublicRoomsV3Stmt() error {
 	stmt, err := c.DB.Prepare(`
-		WITH counts_q AS MATERIALIZED (
-			SELECT room_id, SUM(item_count) AS playlist_item_count
-			FROM room_playlist_item_counts
-			WHERE source_type = ANY($4::TEXT[])
-			GROUP BY room_id
-		), public_rooms_q AS (
-			SELECT a.id, a.name, a.room_type, c.playlist_item_count
+		WITH participants_q AS (
+			SELECT a.room_id, GREATEST(
+				COUNT(*) FILTER (WHERE a.is_active_listener AND NOT a.is_cast_receiver),
+				LEAST(COUNT(*) FILTER (WHERE a.is_cast_receiver), 1)
+			) AS listener_count
+			FROM room_users a
+			WHERE a.last_seen_at >= $2
+			GROUP BY a.room_id
+		),
+		filtered_q AS (
+			SELECT a.id, a.name, a.room_type, COALESCE(b.listener_count, 0) AS listener_count,
+				c.playlist_item_count
 			FROM rooms a
-			JOIN room_settings b ON b.room_id = a.id
-			JOIN counts_q c ON c.room_id = a.id
-			WHERE b.is_public
+			LEFT JOIN participants_q b ON b.room_id = a.id
+			-- Count only the small set of rooms eligible for discovery.
+			CROSS JOIN LATERAL (
+				SELECT SUM(d.item_count) AS playlist_item_count
+				FROM room_playlist_item_counts d
+				WHERE d.room_id = a.id AND d.source_type = ANY($4::TEXT[])
+				HAVING SUM(d.item_count) > 0
+			) c
+			WHERE a.id = ANY(ARRAY(SELECT room_id FROM room_settings WHERE is_public))
 			AND NOT a.flagged
 			AND ($7::TEXT = '' OR a.room_type::TEXT = $7::TEXT)
 			AND a.admin_password_hash IS NOT NULL
 			AND a.admin_password_hash != ''
 			AND ($1 = '' OR a.name ILIKE '%' || $1 || '%')
-		),
-		participants_q AS (
-			SELECT
-				a.room_id,
-				COUNT(*) FILTER (WHERE a.is_active_listener AND NOT a.is_cast_receiver) AS listeners,
-				COUNT(*) FILTER (WHERE a.is_cast_receiver) AS receivers
-			FROM room_users a
-			JOIN public_rooms_q b ON b.id = a.room_id
-			WHERE a.last_seen_at >= $2
-			GROUP BY a.room_id
-		),
-		listeners_q AS (
-			SELECT
-				a.id,
-				a.name,
-				a.room_type,
-				a.playlist_item_count,
-				CASE
-					WHEN b.listeners = 0 AND b.receivers > 0 THEN 1
-					ELSE COALESCE(b.listeners, 0)
-				END AS listener_count
-			FROM public_rooms_q a
-			LEFT JOIN participants_q b ON b.room_id = a.id
-		),
-		filtered_q AS (
-			SELECT a.id, a.name, a.room_type, a.listener_count, a.playlist_item_count
-			FROM listeners_q a
-			WHERE NOT $3 OR a.listener_count > 0
+			AND (NOT $3 OR b.listener_count > 0)
 		),
 		page_q AS (
 			SELECT

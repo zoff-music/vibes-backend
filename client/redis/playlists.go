@@ -57,7 +57,7 @@ func (c *Client) GetOrClaimMetadata(ctx context.Context, provider, sourceID stri
 	defer closeConnection(connection)
 	key := c.getKeyWithPrefix("metadata:" + provider + ":" + sourceID)
 	token := uuid.NewString()
-	values, err := redis.Values(redis.DoContext(connection, cctx, "EVAL", claimMetadataScript, 2, key, key+":claim", force, token))
+	values, err := redis.Values(redis.DoContext(connection, cctx, "EVAL", claimCacheFillScript, 2, key, key+":claim", force, token))
 	if err != nil {
 		return nil, fmt.Errorf("error claiming provider metadata: %w", err)
 	}
@@ -115,16 +115,6 @@ func (c *Client) ReleaseMetadata(ctx context.Context, provider, sourceID, token 
 	}
 	return nil
 }
-
-const claimMetadataScript = `
-if ARGV[1] == '1' then redis.call('DEL', KEYS[1]) end
-local cached = redis.call('GET', KEYS[1])
-if cached then return {cached, ''} end
-if redis.call('SET', KEYS[2], ARGV[2], 'NX', 'PX', 60000) then
- return {'', ARGV[2]}
-end
-return {'', ''}
-`
 
 const completeMetadataScript = `
 if redis.call('GET', KEYS[2]) ~= ARGV[1] then return 0 end

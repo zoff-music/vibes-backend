@@ -12,51 +12,31 @@ import (
 
 func (c *Client) prepareGetStatsV2Stmt() error {
 	stmt, err := c.DB.Prepare(`
-		WITH selected_rooms_q AS (
-			SELECT id, admin_password_hash FROM rooms
-			WHERE $1::TEXT = '' OR room_type::TEXT = $1
-		), playlist_counts_q AS (
-			SELECT room_id, SUM(item_count) AS item_count
-			FROM room_playlist_item_counts
-			WHERE room_id IN (SELECT id FROM selected_rooms_q)
-			GROUP BY room_id
-		), room_listener_counts_q AS (
-			SELECT
-				room_id,
-				COUNT(*) FILTER (
-					WHERE is_active_listener AND NOT is_cast_receiver
-				) AS active_listeners,
-				COUNT(*) FILTER (
-					WHERE is_cast_receiver
-				) AS active_cast_receivers
-			FROM room_users
-			WHERE last_seen_at > (NOW() AT TIME ZONE 'UTC') - INTERVAL '15 SECONDS'
-				AND room_id IN (SELECT id FROM selected_rooms_q)
-			GROUP BY room_id
+		WITH selected_rooms_q AS NOT MATERIALIZED (
+			SELECT id, admin_password_hash
+			FROM rooms
+			WHERE $1::TEXT = '' OR room_type = NULLIF($1::TEXT, '')::room_type
+		), listeners_q AS (
+			SELECT a.room_id, GREATEST(
+				COUNT(*) FILTER (WHERE a.is_active_listener AND NOT a.is_cast_receiver),
+				LEAST(COUNT(*) FILTER (WHERE a.is_cast_receiver), 1)
+			) AS listener_count
+			FROM room_users a
+			JOIN selected_rooms_q b ON b.id = a.room_id
+			WHERE a.last_seen_at > (NOW() AT TIME ZONE 'UTC') - INTERVAL '15 SECONDS'
+			GROUP BY a.room_id
 		)
-		SELECT COALESCE(
-			SUM(
-				CASE
-					WHEN active_listeners = 0 AND active_cast_receivers > 0 THEN 1
-					ELSE active_listeners
-				END
-			),
-			0
-		) AS total_listeners,
-		(SELECT COALESCE(SUM(item_count), 0) FROM playlist_counts_q) AS total_playlist_items,
-		(
-			SELECT COUNT(*)
-			FROM selected_rooms_q a
-			LEFT JOIN playlist_counts_q b ON b.room_id = a.id
-			WHERE b.item_count > 0 OR (
-				COALESCE(a.admin_password_hash, '') != ''
-				AND EXISTS (
-					SELECT 1 FROM room_settings c
-					WHERE c.room_id = a.id AND c.remove_on_play
+		-- Keep listener totals independent of the number of providers in a room.
+		SELECT (SELECT COALESCE(SUM(listener_count), 0) FROM listeners_q) AS total_listeners,
+			COALESCE(SUM(b.item_count), 0) AS total_playlist_items,
+			COUNT(DISTINCT a.id) FILTER (
+				WHERE b.item_count > 0 OR (
+					COALESCE(a.admin_password_hash, '') != ''
+					AND a.id IN (SELECT room_id FROM room_settings WHERE remove_on_play)
 				)
-			)
-		) AS total_rooms
-		FROM room_listener_counts_q
+			) AS total_rooms
+		FROM selected_rooms_q a
+		LEFT JOIN room_playlist_item_counts b ON b.room_id = a.id
 	`)
 	if err != nil {
 		return fmt.Errorf("error preparing GetStatsV2Statement: %w", err)

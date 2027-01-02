@@ -45,8 +45,9 @@ func GetAppEvents(
 			},
 		},
 		{
-			Name: "ImportPlaylistItem",
-			Rate: 100 * time.Millisecond,
+			Name:        "ImportPlaylistItem",
+			Rate:        500 * time.Millisecond,
+			SuccessRate: 100 * time.Millisecond,
 			Handler: &handler.ImportPlaylistItem{
 				DB:     db,
 				Events: redisClient,
@@ -63,8 +64,11 @@ func GetAppEvents(
 			},
 		},
 		{
-			Name: "ReviewRoomPlayback",
-			Rate: 100 * time.Millisecond,
+			// Keep one claim per invocation. Poll sooner while draining due
+			// rooms, then return to the normal interval on an empty claim.
+			Name:        "ReviewRoomPlayback",
+			Rate:        100 * time.Millisecond,
+			SuccessRate: 50 * time.Millisecond,
 			Handler: &handler.ReviewRoomPlayback{
 				DB:     db,
 				Events: redisClient,

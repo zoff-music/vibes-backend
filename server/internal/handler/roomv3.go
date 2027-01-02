@@ -182,7 +182,7 @@ func AddItemV3(
 			return
 		}
 
-		providerURL, err := req.CanonicalProviderURL()
+		_, err = req.CanonicalProviderURL()
 		if err != nil {
 			handleError(
 				w,
@@ -202,8 +202,6 @@ func AddItemV3(
 			return
 		}
 
-		publisher := req.Publisher
-		playbackRestriction := ""
 		cachedItem, err := events.GetCachedProviderItem(ctx, req.SourceType, req.SourceID)
 		if err != nil {
 			log.Printf("error getting cached provider track metadata: %v", err)
@@ -233,69 +231,41 @@ func AddItemV3(
 			return
 		}
 
-		if err == nil && !cachedItem.IsEmpty() {
-			if !cachedItem.AllowedInRoom(room.RoomType) {
-				message := "This item cannot be played in this room. Music rooms accept music videos; all videos must allow embedded playback and must not be live."
-				if req.SourceType == vibe.SourceTypeSoundCloud {
-					message = "SoundCloud does not offer full embedded playback for this track. Preview-only and restricted tracks cannot be added. Try another version."
-				}
-
-				handleError(
-					w,
-					internalerror.ErrorCodeWrapper{
-						Err: fmt.Errorf("error adding item: provider metadata is not allowed for %s", room.RoomType),
-						ResponseBody: internalerror.ErrorCodeResponseBody{
-							Namespace: "vibes-backend",
-							Error:     "playlist_item_not_allowed",
-							Message:   message,
-							Propagate: true,
-						},
-						StatusCode: http.StatusBadRequest,
-					},
-					http.StatusBadRequest,
-					false,
-				)
-				return
+		if !cachedItem.AllowedInRoom(room.RoomType) {
+			message := "This item cannot be played in this room. Music rooms accept music videos; all videos must allow embedded playback and must not be live."
+			if req.SourceType == vibe.SourceTypeSoundCloud {
+				message = "SoundCloud does not offer full embedded playback for this track. Preview-only and restricted tracks cannot be added. Try another version."
 			}
 
-			if vibe.IsLiveVideo(req.SourceType, cachedItem.DurationSeconds) {
-				handleError(
-					w,
-					internalerror.ErrorCodeWrapper{
-						Err: fmt.Errorf("error live videos cannot be added to rooms"),
-						ResponseBody: internalerror.ErrorCodeResponseBody{
-							Namespace: "vibes-backend",
-							Error:     "youtube_live_video_not_supported",
-							Message:   "Live videos cannot be added to rooms.",
-							Propagate: true,
-						},
-						StatusCode: http.StatusBadRequest,
+			handleError(
+				w,
+				internalerror.ErrorCodeWrapper{
+					Err: fmt.Errorf("error adding item: provider metadata is not allowed for %s", room.RoomType),
+					ResponseBody: internalerror.ErrorCodeResponseBody{
+						Namespace: "vibes-backend",
+						Error:     "playlist_item_not_allowed",
+						Message:   message,
+						Propagate: true,
 					},
-					http.StatusBadRequest,
-					false,
-				)
-				return
-			}
-
-			playbackRestriction = cachedItem.PlaybackRestriction
-			req.Title = cachedItem.Title
-			publisher = cachedItem.Publisher
-			req.Thumbnail = cachedItem.ThumbnailURL
-			req.Duration = cachedItem.DurationSeconds
-			providerURL = cachedItem.ProviderURL
+					StatusCode: http.StatusBadRequest,
+				},
+				http.StatusBadRequest,
+				false,
+			)
+			return
 		}
 
 		playlistItem := &vibe.PlaylistItem{
-			ID:                  uuid.New().String(),
+			ID:                  uuid.NewString(),
 			RoomID:              roomID,
 			SourceType:          req.SourceType,
 			SourceID:            req.SourceID,
-			ProviderURL:         providerURL,
-			PlaybackRestriction: playbackRestriction,
-			Title:               req.Title,
-			Publisher:           publisher,
-			ThumbnailURL:        req.Thumbnail,
-			Duration:            req.Duration,
+			ProviderURL:         cachedItem.ProviderURL,
+			PlaybackRestriction: cachedItem.PlaybackRestriction,
+			Title:               cachedItem.Title,
+			Publisher:           cachedItem.Publisher,
+			ThumbnailURL:        cachedItem.ThumbnailURL,
+			Duration:            cachedItem.DurationSeconds,
 			AddedBySessionID:    session.UserID,
 			AddedAt:             time.Now(),
 		}
@@ -350,56 +320,45 @@ func AddItemV3(
 			}
 		}
 
-		err = events.NotifyRoomUpdateV3(context.WithoutCancel(ctx), roomID, vibe.RoomEventV3{
+		updates := []vibe.RoomEventV3{{
 			Type:    eventType,
 			Payload: payload,
 			Origin:  session.EventOrigin,
-		})
-		if err != nil {
-			log.Printf("failed to notify room: %v", err)
+		}}
+
+		var playbackErr error
+		if result.Outcome == vibe.AddPlaylistItemOutcomeAdded && item.QueueSize == 1 {
+			// Another request may already have started or paused the player.
+			playback, err := db.TryStartPlaybackV2(ctx, roomID)
+			if err != nil {
+				playbackErr = fmt.Errorf("error auto-playing first playlist item: %w", err)
+			} else if playback.CurrentPlaylistItem != nil {
+				playbackPayload, err := json.Marshal(playback)
+				if err != nil {
+					playbackErr = fmt.Errorf("error marshaling playback in AddItemV3: %w", err)
+				} else {
+					updates = append(updates, vibe.RoomEventV3{
+						Type:    vibe.PlaybackUpdate,
+						Payload: playbackPayload,
+						Origin:  session.EventOrigin,
+					})
+				}
+			}
 		}
 
-		if result.Outcome == vibe.AddPlaylistItemOutcomeAdded && item.QueueSize == 1 {
-			playbackState := &vibe.PlaybackStateV2{
-				RoomID:              roomID,
-				CurrentPlaylistItem: &result.PlaylistItem,
-				IsPlaying:           true,
-				PositionMs:          0,
-				UpdatedAt:           time.Now(),
-				ServerTimeMs:        int(time.Now().UnixMilli()),
-			}
-
-			err := db.UpsertPlaybackStateV2(ctx, playbackState)
-			if err != nil {
-				handleError(
-					w,
-					fmt.Errorf("error auto-playing first playlist item: %w", err),
-					http.StatusInternalServerError,
-					true,
-				)
-				return
-			}
-
-			playbackPayload, err := json.Marshal(playbackState)
-			if err != nil {
-				handleError(
-					w,
-					fmt.Errorf("error marshaling playback payload in add playlist item: %w", err),
-					http.StatusInternalServerError,
-					true,
-				)
-				return
-			}
-
-			err = events.NotifyRoomUpdateV3(context.WithoutCancel(ctx), roomID, vibe.RoomEventV3{
-				Type:    vibe.PlaybackUpdate,
-				Payload: playbackPayload,
-				Origin:  session.EventOrigin,
-			})
-			if err != nil {
-				log.Printf("failed to notify room: %v", err)
-			}
-
+		// The queue change is already committed even if starting playback failed.
+		err = events.NotifyRoomUpdatesV3(context.WithoutCancel(ctx), roomID, updates)
+		if err != nil {
+			log.Printf("error publishing queue changes in AddItemV3: %v", err)
+		}
+		if playbackErr != nil {
+			handleError(
+				w,
+				playbackErr,
+				http.StatusInternalServerError,
+				true,
+			)
+			return
 		}
 
 		body, err := json.Marshal(result)
@@ -435,10 +394,14 @@ func AddItemV3(
 			kind = vibe.MessageKindVoted
 		}
 
-		profile, err := db.GetOrCreateSessionProfile(ctx, session.UserID)
-		if err != nil {
-			log.Printf("error fetching AddItemV3 chat author: %v", err)
-			return
+		author := result.PlaylistItem.AddedBy
+		if result.Outcome == vibe.AddPlaylistItemOutcomeDuplicateVoted || author == "" {
+			profile, err := db.GetOrCreateSessionProfile(ctx, session.UserID)
+			if err != nil {
+				log.Printf("error fetching AddItemV3 chat author: %v", err)
+				return
+			}
+			author = profile.Name
 		}
 
 		_, isModerator := helper.GetAdminUserFromContext(ctx)
@@ -447,7 +410,7 @@ func AddItemV3(
 			IsModerator: isModerator,
 			ID:          uuid.NewString(),
 			UserID:      session.UserID,
-			Name:        profile.Name,
+			Name:        author,
 			IsAdmin:     room.IsAdmin,
 			Kind:        kind,
 			Text:        result.PlaylistItem.Title,
@@ -535,11 +498,11 @@ func RemoveItemV3(
 			return
 		}
 
-		removedPlaylistItem, err := db.GetPlaylistItem(ctx, roomID, playlistItemID)
+		removedPlaylistItem, err := db.RemovePlaylistItem(ctx, roomID, playlistItemID)
 		if err != nil {
 			handleError(
 				w,
-				fmt.Errorf("error finding playlist item to remove: %w", err),
+				fmt.Errorf("error removing playlist item: %w", err),
 				http.StatusInternalServerError,
 				true,
 			)
@@ -556,60 +519,24 @@ func RemoveItemV3(
 			return
 		}
 
-		err = db.RemovePlaylistItem(ctx, roomID, playlistItemID)
+		payload, err := json.Marshal(vibe.PlaylistItemIDUpdate{ID: removedPlaylistItem.ID})
 		if err != nil {
 			handleError(
 				w,
-				fmt.Errorf("error removing playlist item: %w", err),
+				fmt.Errorf("error marshaling removed playlist item: %w", err),
 				http.StatusInternalServerError,
 				true,
 			)
 			return
 		}
 
-		playlistItems, err := db.GetPlaylistItems(ctx, roomID)
-		if err != nil {
-			handleError(
-				w,
-				fmt.Errorf("error fetch playlist items in remove playlist item: %w", err),
-				http.StatusInternalServerError,
-				true,
-			)
-			return
-		}
-
-		playlistItemsPayload, err := json.Marshal(playlistItems)
-		if err != nil {
-			handleError(
-				w,
-				fmt.Errorf("error marshaling playlist items payload in remove playlist item: %w", err),
-				http.StatusInternalServerError,
-				true,
-			)
-			return
-		}
-
-		compactPayload, err := json.Marshal(vibe.PlaylistItemIDUpdate{ID: playlistItemID})
-		if err != nil {
-			handleError(
-				w,
-				fmt.Errorf("error marshaling compact remove playlist item event: %w", err),
-				http.StatusInternalServerError,
-				true,
-			)
-			return
-		}
-
-		compactEvent := &vibe.RoomEventV3Payload{Type: vibe.PlaylistItemRemoved, Payload: compactPayload}
-
-		err = notifier.NotifyRoomUpdateV3(ctx, roomID, vibe.RoomEventV3{
-			Type:    vibe.PlaylistItemsUpdate,
-			Payload: playlistItemsPayload,
+		err = notifier.NotifyRoomUpdateV3(context.WithoutCancel(ctx), roomID, vibe.RoomEventV3{
+			Type:    vibe.PlaylistItemRemoved,
+			Payload: payload,
 			Origin:  session.EventOrigin,
-			Compact: compactEvent,
 		})
 		if err != nil {
-			log.Printf("failed to notify room in remove playlist item: %v", err)
+			log.Printf("error notifying room in RemoveItemV3: %v", err)
 		}
 
 		w.WriteHeader(http.StatusNoContent)
@@ -1511,6 +1438,22 @@ func RoomEventsV3(
 				if isPlaylist && playlist == "changes" {
 					eventType = vibe.PlaylistChanged
 					payload = changeData
+				}
+				if eventType == vibe.PlaylistChanged && (playlist == "" || playlist == "full") {
+					items, fetchErr := state.GetPlaylistItems(ctx, roomID)
+					if fetchErr != nil {
+						log.Printf("error fetching changed playlist in RoomEventsV3: %v", fetchErr)
+						return
+					}
+					if items == nil {
+						items = []vibe.PlaylistItem{}
+					}
+					payload, err = json.Marshal(items)
+					if err != nil {
+						log.Printf("error marshaling changed playlist in RoomEventsV3: %v", err)
+						return
+					}
+					eventType = vibe.PlaylistItemsSnapshot
 				}
 
 				if event.ID != "" {

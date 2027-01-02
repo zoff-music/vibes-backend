@@ -130,7 +130,7 @@ type ProviderSearchFetcherCreator interface {
 
 type CachedProviderItemRoomEventNotifier interface {
 	CachedProviderItemFetcher
-	RoomEventV3Notifier
+	RoomEventBatchV3Notifier
 }
 
 const YouTubeMusicCategoryID = "10"

@@ -33,8 +33,8 @@ type PlaybackV2Fetcher interface {
 	GetPlaybackStateV2(ctx context.Context, roomID string) (*PlaybackStateV2, error)
 }
 
-type PlaybackV2Controller interface {
-	UpsertPlaybackStateV2(ctx context.Context, state *PlaybackStateV2) error
+type PlaybackV2Starter interface {
+	TryStartPlaybackV2(ctx context.Context, roomID string) (*PlaybackStateV2, error)
 }
 
 type RoomV2GetterPlaybackUpdater interface {

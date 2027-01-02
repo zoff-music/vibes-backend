@@ -61,7 +61,6 @@ type Client struct {
 	GetPlaylistItemsStatement                      *sql.Stmt
 	GetPlaylistItemPositionStatement               *sql.Stmt
 	GetItemsV3Statement                            *sql.Stmt
-	GetPlaylistItemStatement                       *sql.Stmt
 	InsertPlaylistItemStatement                    *sql.Stmt
 	RemovePlaylistItemStatement                    *sql.Stmt
 	VotePlaylistItemStatement                      *sql.Stmt
@@ -291,7 +290,6 @@ func (c *Client) Init(ctx context.Context, cfg *config.Config) error {
 		c.prepareGetPlaylistItemsStmt,
 		c.prepareGetPlaylistItemPositionStmt,
 		c.prepareGetItemsV3Stmt,
-		c.prepareGetPlaylistItemStmt,
 		c.prepareInsertPlaylistItemStmt,
 		c.prepareRemovePlaylistItemStmt,
 		c.prepareVotePlaylistItemStmt,
@@ -408,7 +406,6 @@ func (c *Client) Close() error {
 		c.GetPlaylistItemsStatement,
 		c.GetPlaylistItemPositionStatement,
 		c.GetItemsV3Statement,
-		c.GetPlaylistItemStatement,
 		c.InsertPlaylistItemStatement,
 		c.RemovePlaylistItemStatement,
 		c.VotePlaylistItemStatement,

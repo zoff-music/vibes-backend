@@ -206,9 +206,11 @@ Read [AGENTS.md](AGENTS.md) and the
 ### Database connection budget
 
 Each backend process uses one `database/sql` pool with pgx and prepared statements.
-`DATABASE_MAX_CONNECTIONS` defaults to 10 and `DATABASE_MAX_IDLE_CONNECTIONS`
-to 2. Budget the open limit across replicas, rolling deployments, migration jobs,
-and other database clients; the limit is per process, not per database.
+`DATABASE_MAX_CONNECTIONS` defaults to 10. The idle limit defaults to the
+smaller of 5 and the open limit, so parallel room, queue and playback requests
+can reuse connections. Set `DATABASE_MAX_IDLE_CONNECTIONS` explicitly to override
+this value. Zero disables idle connections. Budget the per-process open limit
+across replicas, rolling deployments, migration jobs and other database clients.
 `DATABASE_MAX_IDLE_TIME` defaults to `5m` and `DATABASE_MAX_LIFETIME` to `30m`.
 Both accept Go durations; `0` disables the corresponding expiration. Idle capacity
 allows reuse but is not a guaranteed minimum connection count. Connections and

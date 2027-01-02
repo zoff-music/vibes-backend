@@ -18,9 +18,10 @@ type AppEvents []AppEvent
 
 // AppEvent contains the data for an in-app event type.
 type AppEvent struct {
-	Name    string
-	Rate    time.Duration
-	Handler vibe.AppEventHandler
+	Name        string
+	Rate        time.Duration
+	SuccessRate time.Duration
+	Handler     vibe.AppEventHandler
 }
 
 // SubscribeAndListen subscribes to an AppEvent.
@@ -45,18 +46,21 @@ func (e *AppEvent) SubscribeAndListen(ctx context.Context) {
 				span.End()
 				return
 			}
-			if err != nil && !errors.As(err, &errExpected) {
+			delay := e.Rate
+			switch {
+			case errors.As(err, &errExpected):
+				status = http.StatusAccepted
+			case err != nil:
 				status = http.StatusInternalServerError
 				log.Printf("%v: %s", t, err.Error())
-			}
-			if err != nil && errors.As(err, &errExpected) {
-				status = http.StatusAccepted
+			case e.SuccessRate > 0:
+				delay = e.SuccessRate
 			}
 
 			metrics.ObserveTaskDuration(e.Name, time.Since(start).Seconds())
 			metrics.ProcessedTask(status, e.Name)
 			span.End()
-			timer.Reset(e.Rate)
+			timer.Reset(delay)
 		}
 	}
 }

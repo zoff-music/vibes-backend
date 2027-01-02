@@ -190,3 +190,7 @@ type ProviderSearchResult struct {
 
 const SourceTypeYouTube = "youtube"
 const SourceTypeSoundCloud = "soundcloud"
+
+func (r *ProviderSearchResult) IsEmpty() bool {
+	return len(r.Searches) == 0 && r.Claim.IsEmpty()
+}

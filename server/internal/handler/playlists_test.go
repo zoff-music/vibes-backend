@@ -53,9 +53,6 @@ func (f *metadataFixture) DeferPlaylistItemMetadataRefresh(_ context.Context, _ 
 	f.deferred = interval
 	return nil
 }
-func (f *metadataFixture) GetPlaylistItems(context.Context, string) ([]vibe.PlaylistItem, error) {
-	return []vibe.PlaylistItem{}, nil
-}
 func (f *metadataFixture) GetPlaybackStateV2(context.Context, string) (*vibe.PlaybackStateV2, error) {
 	return &vibe.PlaybackStateV2{}, nil
 }
@@ -95,7 +92,7 @@ func TestMetadataRefresh(t *testing.T) {
 			if f.removed != tt.removed || f.interval != tt.interval || f.deferred != tt.deferred {
 				t.Fatalf("removed=%v interval=%v deferred=%v", f.removed, f.interval, f.deferred)
 			}
-			if tt.removed && (len(f.events) != 2 || f.events[0].Type != vibe.PlaylistItemsUpdate || f.events[1].Type != vibe.PlaybackUpdate) {
+			if !tt.wantErr && (len(f.events) != 2 || f.events[0].Type != vibe.PlaylistChanged || string(f.events[0].Payload) != "true" || f.events[1].Type != vibe.PlaybackUpdate) {
 				t.Fatalf("missing removal/playback events: %v", f.events)
 			}
 		})

@@ -2,23 +2,15 @@ package redis
 
 import (
 	"context"
-	"fmt"
-	"os"
 	"slices"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/gomodule/redigo/redis"
-	"github.com/google/uuid"
 	"github.com/zoff-music/vibes-backend/vibe"
 )
 
 func TestMetadataCache(t *testing.T) {
-	url := os.Getenv("VIBES_TEST_REDIS_URL")
-	if url == "" {
-		t.Skip("VIBES_TEST_REDIS_URL is required for Redis integration tests")
-	}
 	type testCase struct {
 		name        string
 		force       bool
@@ -35,15 +27,7 @@ func TestMetadataCache(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			pool := &redis.Pool{MaxIdle: 4, MaxActive: 20, Dial: func() (redis.Conn, error) {
-				conn, err := redis.DialURL(url)
-				if err != nil {
-					return nil, fmt.Errorf("error dialing test redis: %w", err)
-				}
-				return conn, nil
-			}}
-			t.Cleanup(func() { pool.Close() })
-			c := Client{Redis: pool, Prefix: "metadata-test:" + uuid.NewString()}
+			c := redisFixture(t)
 			ctx := context.Background()
 			claim, err := c.GetOrClaimMetadata(ctx, "youtube", "video", false)
 			if err != nil {
@@ -135,10 +119,6 @@ func TestMetadataCache(t *testing.T) {
 }
 
 func TestMetadataConcurrentClaim(t *testing.T) {
-	url := os.Getenv("VIBES_TEST_REDIS_URL")
-	if url == "" {
-		t.Skip("VIBES_TEST_REDIS_URL is required for Redis integration tests")
-	}
 	type testCase struct {
 		name    string
 		workers int
@@ -146,15 +126,7 @@ func TestMetadataConcurrentClaim(t *testing.T) {
 	tests := []testCase{{name: "one owner across workers", workers: 20}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			pool := &redis.Pool{MaxIdle: 20, MaxActive: 20, Dial: func() (redis.Conn, error) {
-				conn, err := redis.DialURL(url)
-				if err != nil {
-					return nil, fmt.Errorf("error dialing test redis: %w", err)
-				}
-				return conn, nil
-			}}
-			t.Cleanup(func() { pool.Close() })
-			c := Client{Redis: pool, Prefix: "metadata-test:" + uuid.NewString()}
+			c := redisFixture(t)
 			var wg sync.WaitGroup
 			results := make(chan *vibe.ProviderMetadataLookup, tt.workers)
 			for i := 0; i < tt.workers; i++ {

@@ -36,7 +36,7 @@ func TestRoomDetails(t *testing.T) {
 		"CREATE TEMP TABLE rooms (LIKE public.rooms INCLUDING DEFAULTS)",
 		"CREATE TEMP TABLE room_settings (LIKE public.room_settings INCLUDING DEFAULTS)",
 		"CREATE TEMP TABLE room_users (LIKE public.room_users INCLUDING DEFAULTS)",
-		"CREATE TEMP TABLE playlist_items (LIKE public.playlist_items INCLUDING DEFAULTS)",
+		"CREATE TEMP TABLE room_playlist_item_counts (LIKE public.room_playlist_item_counts INCLUDING DEFAULTS)",
 		"CREATE TEMP TABLE room_generations (LIKE public.room_generations INCLUDING DEFAULTS)",
 		`INSERT INTO rooms (id, name, admin_password_hash) VALUES
 			('a', 'Alpha', 'hash'),
@@ -53,11 +53,8 @@ func TestRoomDetails(t *testing.T) {
 			('receiver', 'a', false, true, false, NULL, NOW() AT TIME ZONE 'UTC'),
 			('receiver', 'b', false, true, false, NULL, NOW() AT TIME ZONE 'UTC'),
 			('receiver2', 'b', false, true, false, NULL, NOW() AT TIME ZONE 'UTC')`,
-		`INSERT INTO playlist_items (room_id, source_type, source_id, title, thumbnail_url, duration, added_by) VALUES
-			('a', 'youtube', 'one', 'One', 'image', 120, 'member'),
-			('a', 'youtube', 'two', 'Two', 'image', 120, 'member'),
-			('a', 'soundcloud', 'three', 'Three', 'image', 120, 'member'),
-			('b', 'disabled', 'four', 'Four', 'image', 120, 'other')`,
+		`INSERT INTO room_playlist_item_counts (room_id, source_type, item_count) VALUES
+			('a', 'youtube', 2), ('a', 'soundcloud', 1), ('b', 'disabled', 1)`,
 	)
 	err = c.prepareGetRoomV2Stmt()
 	if err != nil {

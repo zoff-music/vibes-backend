@@ -17,6 +17,7 @@ import (
 )
 
 type eventStreams struct {
+	prefix    string
 	pool      *redigo.Pool
 	maxEvents int
 	maxAge    time.Duration
@@ -35,7 +36,7 @@ func (c *Client) NotifyRemoteUpdateV2(
 		return fmt.Errorf("error marshaling remote event in NotifyRemoteUpdate: %w", err)
 	}
 
-	err = c.appendEvent(ctx, remoteTopicName(remoteID), data)
+	err = c.events.append(ctx, streamEntry{topic: remoteTopicName(remoteID), data: data})
 	if err != nil {
 		return fmt.Errorf("error appending remote event in NotifyRemoteUpdate: %w", err)
 	}
@@ -51,31 +52,10 @@ func (c *Client) NotifyRoomUpdateV3(
 	span, ctx := tracing.StartSpanFromContext(ctx, "NotifyRoomUpdateV3")
 	defer span.End()
 
-	event.Version = 3
-	data, err := json.Marshal(event)
+	err := c.NotifyRoomUpdatesV3(ctx, roomID, []vibe.RoomEventV3{event})
 	if err != nil {
-		return fmt.Errorf("error marshaling room event in NotifyRoomUpdate: %w", err)
+		return fmt.Errorf("error publishing room event in NotifyRoomUpdateV3: %w", err)
 	}
-
-	topic := roomTopicName(roomID)
-	if event.Type == vibe.MessageEvent || event.Type == vibe.SettingsActivityEvent {
-		topic = "chat:" + roomID
-	}
-
-	err = c.appendRoomEvent(ctx, topic, data)
-	if err != nil {
-		return fmt.Errorf("error appending room event in NotifyRoomUpdate: %w", err)
-	}
-
-	if event.Type == vibe.SettingsUpdate || event.Type == vibe.UsersUpdate ||
-		event.Type == vibe.PlaylistItemsUpdate || event.Type == vibe.PlaylistItemAdded ||
-		event.Type == vibe.PlaylistItemUpdated || event.Type == vibe.PlaylistItemRemoved {
-		err = c.NotifyAdminRoomChange(ctx, roomID)
-		if err != nil {
-			return fmt.Errorf("error notifying admin room change in NotifyRoomUpdateV3: %w", err)
-		}
-	}
-
 	return nil
 }
 
@@ -87,6 +67,7 @@ func (c *Client) NotifyRoomUpdatesV3(
 	span, ctx := tracing.StartSpanFromContext(ctx, "NotifyRoomUpdatesV3")
 	defer span.End()
 
+	entries := make([]streamEntry, 0, len(events)+1)
 	adminChanged := false
 	for _, event := range events {
 		event.Version = 3
@@ -100,47 +81,28 @@ func (c *Client) NotifyRoomUpdatesV3(
 			topic = "chat:" + roomID
 		}
 
-		err = c.appendRoomEvent(ctx, topic, data)
-		if err != nil {
-			return fmt.Errorf("error notifying room event batch in NotifyRoomUpdatesV3: %w", err)
-		}
+		entries = append(entries, streamEntry{topic: topic, data: data})
 
 		if event.Type == vibe.SettingsUpdate || event.Type == vibe.UsersUpdate ||
-			event.Type == vibe.PlaylistItemsUpdate || event.Type == vibe.PlaylistItemAdded ||
+			event.Type == vibe.PlaylistChanged || event.Type == vibe.PlaylistItemsUpdate ||
+			event.Type == vibe.PlaylistItemAdded ||
 			event.Type == vibe.PlaylistItemUpdated || event.Type == vibe.PlaylistItemRemoved {
 			adminChanged = true
 		}
 	}
 
 	if adminChanged {
-		err := c.NotifyAdminRoomChange(ctx, roomID)
+		data, err := json.Marshal(vibe.AdminRoomChange{ID: roomID})
 		if err != nil {
-			return fmt.Errorf("error notifying admin room change in NotifyRoomUpdatesV3: %w", err)
+			return fmt.Errorf("error marshaling admin room change in NotifyRoomUpdatesV3: %w", err)
 		}
+		entries = append(entries, streamEntry{topic: vibe.AdminRoomChangesTopic, data: data})
 	}
 
-	return nil
-}
-
-func (c *Client) appendRoomEvent(ctx context.Context, topicName string, data []byte) error {
-	err := c.appendEvent(ctx, topicName, data)
+	err := c.events.append(ctx, entries...)
 	if err != nil {
-		return fmt.Errorf("error appending room event: %w", err)
+		return fmt.Errorf("error publishing room events in NotifyRoomUpdatesV3: %w", err)
 	}
-
-	return nil
-}
-
-func (c *Client) appendEvent(ctx context.Context, topicName string, data []byte) error {
-	if c.events == nil {
-		return fmt.Errorf("error appending event: streams are not initialized")
-	}
-
-	err := c.events.append(ctx, topicName, data)
-	if err != nil {
-		return fmt.Errorf("error appending event: %w", err)
-	}
-
 	return nil
 }
 
@@ -210,7 +172,21 @@ func (c *Client) Subscribe(
 	return &vibe.SubscriptionContainer{Subscription: subscription}, nil
 }
 
-func (r *eventStreams) append(ctx context.Context, topicName string, data []byte) error {
+type streamEntry struct {
+	topic string
+	data  []byte
+}
+
+// Keep related room, chat and admin events in publication order. Expiry is
+// part of the write even if the publisher disconnects before reading the reply.
+func (r *eventStreams) append(ctx context.Context, entries ...streamEntry) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	if r == nil || r.pool == nil {
+		return fmt.Errorf("error appending events: streams are not initialized")
+	}
+
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
@@ -220,47 +196,34 @@ func (r *eventStreams) append(ctx context.Context, topicName string, data []byte
 	}
 	defer closeConnection(connection)
 
-	key := replayKey(topicName)
+	args := redigo.Args{appendEventsScript, len(entries)}
+	for _, entry := range entries {
+		args = args.Add(r.key(entry.topic))
+	}
+	args = args.Add(replayCutoffID(time.Now(), r.maxAge), r.maxEvents, max(r.maxAge.Milliseconds(), int64(1)), replayEventField)
+	for _, entry := range entries {
+		args = args.Add(entry.data)
+	}
 
-	// Reclaim retained snapshots before allocating the next event. Redis can
-	// reject XADD at maxmemory even when that append would trim the stream.
-	cutoffID := replayCutoffID(time.Now(), r.maxAge)
-	_, err = redigo.DoContext(connection, cctx, "XTRIM", key, "MINID", cutoffID)
+	_, err = redigo.DoContext(connection, cctx, "EVAL", args...)
 	if err != nil {
-		return fmt.Errorf("error trimming redis stream by age in append: %w", err)
+		return fmt.Errorf("error appending redis stream events in append: %w", err)
 	}
-
-	_, err = redigo.DoContext(connection, cctx, "XTRIM", key, "MAXLEN", r.maxEvents-1)
-	if err != nil {
-		return fmt.Errorf("error trimming redis stream by count in append: %w", err)
-	}
-
-	_, err = redigo.DoContext(
-		connection,
-		cctx,
-		"XADD",
-		key,
-		"MAXLEN",
-		r.maxEvents,
-		"*",
-		replayEventField,
-		data,
-	)
-	if err != nil {
-		return fmt.Errorf("error appending redis stream event in append: %w", err)
-	}
-
-	maxAgeSeconds := int(r.maxAge / time.Second)
-	if maxAgeSeconds < 1 {
-		maxAgeSeconds = 1
-	}
-	_, err = redigo.DoContext(connection, cctx, "EXPIRE", key, maxAgeSeconds)
-	if err != nil {
-		return fmt.Errorf("error setting inactive redis stream expiry in append: %w", err)
-	}
-
 	return nil
 }
+
+// Free old snapshots before allocating each new record, including at the
+// memory limit. A batch may contain more than one entry for the same stream.
+const appendEventsScript = `
+local keep = tonumber(ARGV[2]) - 1
+for i, key in ipairs(KEYS) do
+    redis.call('XTRIM', key, 'MINID', ARGV[1])
+    redis.call('XTRIM', key, 'MAXLEN', keep)
+    redis.call('XADD', key, '*', ARGV[4], ARGV[4+i])
+    redis.call('PEXPIRE', key, ARGV[3])
+end
+return #KEYS
+`
 
 func replayCutoffID(now time.Time, maxAge time.Duration) string {
 	result := fmt.Sprintf("%d-0", now.Add(-maxAge).UnixMilli())
@@ -281,23 +244,22 @@ func (r *eventStreams) prepare(
 	}
 	defer closeConnection(connection)
 
-	key := replayKey(topicName)
-	firstID, err := readBoundaryID(cctx, connection, "XRANGE", key, "-", "+")
+	key := r.key(topicName)
+	bounds, err := redigo.Strings(redigo.DoContext(connection, cctx, "EVAL", replayBoundsScript, 1, key))
 	if err != nil {
-		return nil, fmt.Errorf("error reading first replay id in prepare: %w", err)
+		return nil, fmt.Errorf("error reading redis stream bounds in prepare: %w", err)
 	}
-	lastID, err := readBoundaryID(cctx, connection, "XREVRANGE", key, "+", "-")
-	if err != nil {
-		return nil, fmt.Errorf("error reading last replay id in prepare: %w", err)
-	}
-
-	if firstID == "" || lastID == "" {
+	if len(bounds) == 0 {
 		return &vibe.ReplaySubscription{
 			AfterID:          initialStreamID,
 			RequiresSnapshot: true,
 		}, nil
 	}
 
+	if len(bounds) != 2 {
+		return nil, fmt.Errorf("error reading redis stream bounds in prepare: expected first and last IDs")
+	}
+	firstID, lastID := bounds[0], bounds[1]
 	normalizedLastEventID := strings.TrimSpace(lastEventID)
 	if normalizedLastEventID == "" {
 		return &vibe.ReplaySubscription{
@@ -306,7 +268,9 @@ func (r *eventStreams) prepare(
 		}, nil
 	}
 
-	valid, err := replayIDWithinBounds(normalizedLastEventID, firstID, lastID)
+	// A busy stream can outlive its oldest event between writes.
+	cutoff := time.Now().Add(-r.maxAge).UnixMilli()
+	valid, err := replayIDWithinBounds(normalizedLastEventID, firstID, lastID, cutoff)
 	if err != nil || !valid {
 		return &vibe.ReplaySubscription{
 			AfterID:          lastID,
@@ -345,9 +309,10 @@ func (r *eventStreams) subscribe(
 	subscription := &streamSubscription{
 		cancel:     cancel,
 		done:       make(chan bool),
-		key:        replayKey(topicName),
+		key:        r.key(topicName),
+		topic:      topicName,
 		messages:   make(chan []byte, roomEventSubscriptionBufferSize),
-		pool:       r.pool,
+		streams:    r,
 		readCount:  min(r.maxEvents, replayReadBatchSize),
 		roomEvents: roomEvents,
 	}
@@ -361,9 +326,10 @@ type streamSubscription struct {
 	cancel     context.CancelFunc
 	done       chan bool
 	key        string
+	topic      string
 	messages   chan []byte
 	once       sync.Once
-	pool       *redigo.Pool
+	streams    *eventStreams
 	readCount  int
 	roomEvents bool
 }
@@ -405,10 +371,8 @@ func (s *streamSubscription) listen(ctx context.Context, cursor string) {
 
 		// Room and admin deltas cannot safely skip a trimmed stream segment. Closing the
 		// subscription makes the consumer reconnect for a complete snapshot.
-		if (s.roomEvents || s.key == replayKey(vibe.AdminRoomChangesTopic)) && len(messages) > 0 && currentCursor != initialStreamID {
-			streams := &eventStreams{pool: s.pool}
-			topicName := strings.TrimPrefix(s.key, redisPrefix+":events:")
-			replay, err := streams.prepare(ctx, topicName, currentCursor)
+		if (s.roomEvents || s.topic == vibe.AdminRoomChangesTopic) && len(messages) > 0 && currentCursor != initialStreamID {
+			replay, err := s.streams.prepare(ctx, s.topic, currentCursor)
 			if err != nil {
 				log.Printf("error checking stream continuity: %v", err)
 				return
@@ -436,10 +400,8 @@ func (s *streamSubscription) listen(ctx context.Context, cursor string) {
 
 				event.ID = message.ID
 				if len(messages) > 1 && message.Type == vibe.PlaylistItemsUpdate {
-					event.Compact = &vibe.RoomEventV3Payload{
-						Type:    vibe.PlaylistItemsSnapshot,
-						Payload: event.Payload,
-					}
+					// Without a delta override, ToRoomEventV3Payload uses the snapshot.
+					event.Compact = nil
 				}
 
 				message.Data, err = json.Marshal(event)
@@ -463,7 +425,7 @@ func (s *streamSubscription) read(
 	ctx context.Context,
 	cursor string,
 ) ([]streamMessage, error) {
-	connection, err := s.pool.GetContext(ctx)
+	connection, err := s.streams.pool.GetContext(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("error getting redis connection in read: %w", err)
 	}
@@ -558,7 +520,7 @@ func compactReplayMessages(messages []streamMessage) []streamMessage {
 	for index := len(messages) - 1; index >= 0; index-- {
 		messageType := messages[index].Type
 		switch messageType {
-		case vibe.PlaylistItemsUpdate:
+		case vibe.PlaylistChanged, vibe.PlaylistItemsUpdate:
 			if !queueSnapshotSeen {
 				keep[index] = true
 				queueSnapshotSeen = true
@@ -602,53 +564,15 @@ type streamID struct {
 	Sequence     int64
 }
 
-func readBoundaryID(
-	ctx context.Context,
-	connection redigo.Conn,
-	command string,
-	key string,
-	start string,
-	end string,
-) (string, error) {
-	reply, err := redigo.DoContext(
-		connection,
-		ctx,
-		command,
-		key,
-		start,
-		end,
-		"COUNT",
-		1,
-	)
-	if err != nil {
-		return "", fmt.Errorf("error reading redis stream boundary in readBoundaryID: %w", err)
-	}
+// Read one consistent pair of IDs without transferring snapshot payloads to Go.
+const replayBoundsScript = `
+local first = redis.call('XRANGE', KEYS[1], '-', '+', 'COUNT', 1)
+if #first == 0 then return {} end
+local last = redis.call('XREVRANGE', KEYS[1], '+', '-', 'COUNT', 1)
+return {first[1][1], last[1][1]}
+`
 
-	entries, err := redigo.Values(reply, nil)
-	if err != nil {
-		return "", fmt.Errorf("error parsing redis stream boundary in readBoundaryID: %w", err)
-	}
-	if len(entries) == 0 {
-		return "", nil
-	}
-
-	entry, err := redigo.Values(entries[0], nil)
-	if err != nil {
-		return "", fmt.Errorf("error parsing redis stream entry in readBoundaryID: %w", err)
-	}
-	if len(entry) == 0 {
-		return "", fmt.Errorf("error parsing redis stream entry in readBoundaryID: entry is empty")
-	}
-
-	id, err := redigo.String(entry[0], nil)
-	if err != nil {
-		return "", fmt.Errorf("error parsing redis stream id in readBoundaryID: %w", err)
-	}
-
-	return id, nil
-}
-
-func replayIDWithinBounds(candidate string, first string, last string) (bool, error) {
+func replayIDWithinBounds(candidate string, first string, last string, cutoff int64) (bool, error) {
 	candidateID, err := parseStreamID(candidate)
 	if err != nil {
 		return false, fmt.Errorf("error parsing candidate stream id in replayIDWithinBounds: %w", err)
@@ -662,7 +586,7 @@ func replayIDWithinBounds(candidate string, first string, last string) (bool, er
 		return false, fmt.Errorf("error parsing last stream id in replayIDWithinBounds: %w", err)
 	}
 
-	return compareStreamIDs(candidateID, firstID) >= 0 &&
+	return candidateID.Milliseconds >= cutoff && compareStreamIDs(candidateID, firstID) >= 0 &&
 		compareStreamIDs(candidateID, lastID) <= 0, nil
 }
 
@@ -715,8 +639,8 @@ func waitForReplayRetry(ctx context.Context) bool {
 	}
 }
 
-func replayKey(topicName string) string {
-	result := fmt.Sprintf("%s:events:%s", redisPrefix, topicName)
+func (r *eventStreams) key(topicName string) string {
+	result := fmt.Sprintf("%s:events:%s", r.prefix, topicName)
 	return result
 }
 

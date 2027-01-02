@@ -765,7 +765,7 @@ func (c *Client) prepareApplyProviderMetadataStmt() error {
 				provider_url = $8, playback_restriction = $9, metadata_updated_at = $10,
 				metadata_refresh_after = $10::timestamptz + MAKE_INTERVAL(secs => $11)
 			WHERE a.source_type = $1 AND a.source_id = $2 AND a.metadata_refresh_after = $3 AND NOT $12
-			RETURNING a.room_id
+			RETURNING a.id, a.room_id
 		), deleted_q AS (
 			DELETE FROM playlist_items a
 			WHERE a.source_type = $1 AND a.source_id = $2 AND a.metadata_refresh_after = $3 AND $12
@@ -780,7 +780,15 @@ func (c *Client) prepareApplyProviderMetadataStmt() error {
 			UPDATE playback_state a SET current_playlist_item_id = NULL, is_playing = FALSE, position_ms = 0, updated_at = NOW()
 			FROM deleted_q b WHERE a.room_id = b.room_id AND a.current_playlist_item_id = b.id
 		)
-		SELECT a.room_id FROM updated_q a UNION SELECT b.room_id FROM deleted_q b
+		-- The statement snapshot still has the previous values. Refresh the
+		-- deadline for every claim, but publish only visible metadata changes.
+		SELECT a.room_id
+		FROM updated_q a
+		JOIN playlist_items b ON b.id = a.id
+		WHERE (b.title, b.publisher, b.thumbnail_url, b.duration, b.provider_url, b.playback_restriction)
+			IS DISTINCT FROM ($4, $5, $6, $7, $8, $9)
+		UNION
+		SELECT room_id FROM deleted_q
 	`)
 	if err != nil {
 		return fmt.Errorf("error preparing ApplyProviderMetadataStatement: %w", err)
@@ -1044,6 +1052,25 @@ func (r *playlistItemPositionRow) scan(row *sql.Row) error {
 // prepareGetPlaylistItemsStmt prepares the GetPlaylistItemsStatement.
 func (c *Client) prepareGetPlaylistItemsStmt() error {
 	stmt, err := c.DB.Prepare(`
+		WITH items_q AS MATERIALIZED (
+			SELECT id, room_id, source_type, source_id, provider_url, playback_restriction,
+				title, publisher, thumbnail_url, duration, added_by, added_by_nickname, added_at
+			FROM playlist_items
+			WHERE room_id = $1 AND source_type = ANY($2::TEXT[])
+			AND NOT (source_type = 'youtube' AND duration <= 0)
+		),
+		-- Large imports often have thousands of entries from the same few users.
+		names_q AS MATERIALIZED (
+			SELECT a.added_by, b.name
+			FROM (SELECT DISTINCT added_by FROM items_q) a
+			JOIN sessions b ON b.id = a.added_by
+		),
+		votes_q AS (
+			SELECT playlist_item_id, COUNT(*) AS vote_count, MAX(created_at) AS last_vote_at
+			FROM playlist_item_votes
+			WHERE room_id = $1
+			GROUP BY playlist_item_id
+		)
 		SELECT
 			a.id,
 			a.room_id,
@@ -1061,21 +1088,13 @@ func (c *Client) prepareGetPlaylistItemsStmt() error {
 				a.added_by_nickname
 			) AS added_by_nickname,
 			a.added_at,
-			COUNT(b.user_id) AS vote_count
-		FROM playlist_items a
-		LEFT JOIN playlist_item_votes b
-		ON a.id = b.playlist_item_id
-		AND a.room_id = b.room_id
-		LEFT JOIN sessions c ON c.id = a.added_by
-		WHERE a.room_id = $1
-		AND a.source_type = ANY($2::TEXT[])
-		AND NOT (a.source_type = 'youtube' AND a.duration <= 0)
-		GROUP BY
-			a.id,
-			c.name
+			COALESCE(b.vote_count, 0) AS vote_count
+		FROM items_q a
+		LEFT JOIN votes_q b ON b.playlist_item_id = a.id
+		LEFT JOIN names_q c ON c.added_by = a.added_by
 		ORDER BY
 			vote_count DESC,
-			MAX(b.created_at) ASC,
+			b.last_vote_at ASC,
 			a.added_at ASC,
 			a.id ASC
 	`)
@@ -1172,30 +1191,6 @@ func (r *playlistItemRow) scanRows(rows *sql.Rows) error {
 	return nil
 }
 
-func (r *playlistItemRow) scan(row *sql.Row) error {
-	err := row.Scan(
-		&r.ID,
-		&r.RoomID,
-		&r.SourceType,
-		&r.SourceID,
-		&r.ProviderURL,
-		&r.PlaybackRestriction,
-		&r.Title,
-		&r.Publisher,
-		&r.ThumbnailURL,
-		&r.Duration,
-		&r.AddedBySessionID,
-		&r.AddedBy,
-		&r.AddedAt,
-		&r.VoteCount,
-	)
-	if err != nil {
-		return fmt.Errorf("error scanning playlistItem row: %w", err)
-	}
-
-	return nil
-}
-
 func (r *playlistItemRow) toPlaylistItem() (*vibe.PlaylistItem, error) {
 	return &vibe.PlaylistItem{
 		ID:                  r.ID.String,
@@ -1213,79 +1208,6 @@ func (r *playlistItemRow) toPlaylistItem() (*vibe.PlaylistItem, error) {
 		AddedAt:             r.AddedAt.Time,
 		VoteCount:           int(r.VoteCount.Int64),
 	}, nil
-}
-
-// prepareGetPlaylistItemStmt prepares the GetPlaylistItemStatement.
-func (c *Client) prepareGetPlaylistItemStmt() error {
-	stmt, err := c.DB.Prepare(`
-		SELECT
-			a.id,
-			a.room_id,
-			a.source_type,
-			a.source_id,
-			a.provider_url,
-			a.playback_restriction,
-			a.title,
-			a.publisher,
-			a.thumbnail_url,
-			a.duration,
-			a.added_by,
-			COALESCE(
-				(SELECT c.name FROM sessions c WHERE c.id = a.added_by),
-				a.added_by_nickname
-			) AS added_by_nickname,
-			a.added_at,
-			COUNT(b.user_id) as vote_count
-		FROM playlist_items a
-		LEFT JOIN playlist_item_votes b
-		ON a.id = b.playlist_item_id
-		AND a.room_id = b.room_id
-		WHERE a.room_id = $1
-		AND a.id = $2
-		AND a.source_type = ANY($3::TEXT[])
-		AND NOT (a.source_type = 'youtube' AND a.duration <= 0)
-		GROUP BY a.id, a.room_id, a.source_type, a.source_id, a.provider_url, a.playback_restriction, a.title, a.publisher, a.thumbnail_url, a.duration, a.added_by, a.added_by_nickname, a.added_at
-	`)
-	if err != nil {
-		return fmt.Errorf("error preparing GetPlaylistItemStatement: %w", err)
-	}
-
-	c.GetPlaylistItemStatement = stmt
-
-	return nil
-}
-
-// GetPlaylistItem fetches a single playlistItem by ID.
-func (c *Client) GetPlaylistItem(ctx context.Context, roomID, playlistItemID string) (*vibe.PlaylistItem, error) {
-	span, ctx := tracing.StartSpanFromContext(ctx, "GetPlaylistItem")
-	defer span.End()
-
-	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
-	r := c.GetPlaylistItemStatement.QueryRowContext(
-		cctx,
-		roomID,
-		playlistItemID,
-		c.enabledProviders,
-	)
-
-	var row playlistItemRow
-	err := row.scan(r)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return &vibe.PlaylistItem{}, nil
-		}
-
-		return nil, fmt.Errorf("error fetching playlistItem: %w", err)
-	}
-
-	playlistItem, err := row.toPlaylistItem()
-	if err != nil {
-		return nil, fmt.Errorf("error mapping playlistItem: %w", err)
-	}
-
-	return playlistItem, nil
 }
 
 // AddPlaylistItem adds a playlistItem to the queue.
@@ -1699,25 +1621,28 @@ func (r *addPlaylistItemRow) toPlaylistItem() (*vibe.PlaylistItem, error) {
 // prepareRemovePlaylistItemStmt prepares the RemovePlaylistItemStatement.
 func (c *Client) prepareRemovePlaylistItemStmt() error {
 	stmt, err := c.DB.Prepare(`
-		WITH deleted_skip_votes_q AS (
-			DELETE FROM skip_votes
-			WHERE room_id = $1
-			AND playlist_item_id = $2
+		WITH removed_q AS (
+			DELETE FROM playlist_items
+			WHERE room_id = $1 AND id = $2 AND source_type = ANY($3::TEXT[])
+			AND NOT (source_type = 'youtube' AND duration <= 0)
+			RETURNING id, room_id, title
+		),
+		deleted_skip_votes_q AS (
+			DELETE FROM skip_votes a USING removed_q b
+			WHERE a.room_id = b.room_id AND a.playlist_item_id = b.id
 		),
 		deleted_playlist_item_votes_q AS (
-			DELETE FROM playlist_item_votes
-			WHERE room_id = $1
-			AND playlist_item_id = $2
+			DELETE FROM playlist_item_votes a USING removed_q b
+			WHERE a.room_id = b.room_id AND a.playlist_item_id = b.id
 		),
 		stopped_playback_q AS (
-			UPDATE playback_state
+			UPDATE playback_state a
 			SET current_playlist_item_id = NULL, is_playing = FALSE,
 				position_ms = 0, updated_at = NOW()
-			WHERE room_id = $1 AND current_playlist_item_id = $2
+			FROM removed_q b
+			WHERE a.room_id = b.room_id AND a.current_playlist_item_id = b.id
 		)
-		DELETE FROM playlist_items
-		WHERE room_id = $1
-		AND id = $2
+		SELECT id, title FROM removed_q
 	`)
 	if err != nil {
 		return fmt.Errorf("error preparing RemovePlaylistItemStatement: %w", err)
@@ -1728,20 +1653,24 @@ func (c *Client) prepareRemovePlaylistItemStmt() error {
 	return nil
 }
 
-// RemovePlaylistItem removes a playlistItem from the queue.
-func (c *Client) RemovePlaylistItem(ctx context.Context, roomID, playlistItemID string) error {
+// RemovePlaylistItem returns only the committed removal needed by the event and activity log.
+func (c *Client) RemovePlaylistItem(ctx context.Context, roomID, playlistItemID string) (*vibe.RemovedPlaylistItem, error) {
 	span, ctx := tracing.StartSpanFromContext(ctx, "RemovePlaylistItem")
 	defer span.End()
 
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	_, err := c.RemovePlaylistItemStatement.ExecContext(cctx, roomID, playlistItemID)
+	row := c.RemovePlaylistItemStatement.QueryRowContext(cctx, roomID, playlistItemID, c.enabledProviders)
+	var removed vibe.RemovedPlaylistItem
+	err := row.Scan(&removed.ID, &removed.Title)
 	if err != nil {
-		return fmt.Errorf("error removing playlistItem: %w", err)
+		if errors.Is(err, sql.ErrNoRows) {
+			return &vibe.RemovedPlaylistItem{}, nil
+		}
+		return nil, fmt.Errorf("error removing playlist item in RemovePlaylistItem: %w", err)
 	}
-
-	return nil
+	return &removed, nil
 }
 
 // prepareVotePlaylistItemStmt prepares the VotePlaylistItemStatement.

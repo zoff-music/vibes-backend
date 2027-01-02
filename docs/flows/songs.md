@@ -30,12 +30,10 @@ sequenceDiagram
     API->>DB: Add playlist item atomically
     DB-->>API: Added or existing item result
     API->>DB: Read item position and queue size
-    API->>Events: Publish playlist_item_updated with position
-
     opt First item in the room
-        API->>DB: Initialize playing state
-        API->>Events: Publish playback_update
+        API->>DB: Start playback only if still idle
     end
+    API->>Events: Publish playlist_item_updated and any playback_update in order
 
     API-->>Platform: 201 added or 200 existing item with vote outcome
     Events-->>Platform: Updated playlist and playback
@@ -59,9 +57,9 @@ sequenceDiagram
     DB-->>API: Room permissions
 
     alt User is a room administrator
-        API->>DB: Remove playlist item
-        API->>DB: Load ordered playlist
-        API->>Events: Publish playlist_item_removed
+        API->>DB: Delete item, clear its votes and stop it if playing
+        DB-->>API: Removed ID and title
+        API->>Events: Publish playlist_item_removed with the ID
         API-->>Platform: 204 No Content
         Events-->>Platform: Updated playlist
     else User is not an administrator
